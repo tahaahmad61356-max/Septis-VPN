@@ -235,7 +235,15 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
-        val player = mediaController ?: return
+        val player = mediaController
+        if (player == null) {
+            connectController()
+            scope.launch {
+                val tracks = withContext(Dispatchers.IO) { musicDao.getTracksOnce() }
+                tracks.firstOrNull()?.let { playTrack(it, tracks) }
+            }
+            return
+        }
         if (player.isPlaying) {
             player.pause()
         } else {

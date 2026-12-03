@@ -127,7 +127,6 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _splashProgress.value = 0.35f
             musicController.ensureSeededTracks()
-            musicController.connectController()
             _splashProgress.value = 0.65f
             vaultManager.ensureDefaultAlbum()
             val loadedSettings = settingsStore.settingsFlow.first()
@@ -141,6 +140,7 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
                 _experience.value = AppExperience.APP_LAUNCH_GATE
             } else {
                 securityController.unlockTarget(AuthTarget.APP_LAUNCH)
+                musicController.connectController()
                 _experience.value = AppExperience.MUSIC_HOME
                 if (loadedSettings.autoConnectVpn) {
                     launch(Dispatchers.IO) { vpnEngine.connect() }
@@ -239,6 +239,7 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
             settingsStore.setSecretTrigger(vaultTriggerMode, vaultTapCount, vaultSecretCode, stealth = true)
             settingsStore.setVpnHiddenTrigger(vpnTriggerMode, vpnTapCount, vpnSecretCode)
             securityController.unlockTarget(AuthTarget.APP_LAUNCH)
+            musicController.connectController()
             _experience.value = AppExperience.MUSIC_HOME
         }
     }
@@ -309,6 +310,7 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
         }
         when (target) {
             AuthTarget.APP_LAUNCH -> {
+                musicController.connectController()
                 _experience.value = AppExperience.MUSIC_HOME
                 if (settings.value.autoConnectVpn) {
                     viewModelScope.launch(Dispatchers.IO) { vpnEngine.connect() }
