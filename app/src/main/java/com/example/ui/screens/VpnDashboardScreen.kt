@@ -383,11 +383,15 @@ fun VpnDashboardScreen(
                                 ) {
                                     Icon(Icons.Default.Warning, contentDescription = null, tint = RoyalGold)
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("No WireGuard Config Loaded", style = MaterialTheme.typography.titleSmall, color = RoyalGold)
-                                        Text("Import a .conf or add a peer in Admin Panel.", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                                        Text("WireGuard Config Required", style = MaterialTheme.typography.titleSmall, color = RoyalGold)
+                                        Text(
+                                            "No server endpoint, PublicKey, or client PrivateKey loaded. Configure in VPN Settings or Admin.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White
+                                        )
                                     }
-                                    TextButton(onClick = onOpenAdmin) {
-                                        Text("Admin", color = VpnGlow)
+                                    TextButton(onClick = onOpenSettings) {
+                                        Text("Configure", color = VpnGlow)
                                     }
                                 }
                             }

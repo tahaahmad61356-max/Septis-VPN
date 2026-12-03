@@ -75,8 +75,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.SecretTriggerMode
+import androidx.compose.material3.OutlinedButton
 import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricCapability
+import com.example.security.FaceScanMode
+import com.example.security.FaceScannerComponent
 import com.example.ui.components.SheruAnimatedMascot
 import com.example.ui.components.SheruSequence
 import com.example.ui.theme.CinzelFontFamily
@@ -123,6 +126,7 @@ fun OwnerOnboardingScreen(
         pin: String,
         biometricEnabled: Boolean,
         requireLaunchFaceAuth: Boolean,
+        encryptedFaceTemplate: String,
         vaultTriggerMode: SecretTriggerMode,
         vaultTapCount: Int,
         vaultSecretCode: String,
@@ -140,6 +144,8 @@ fun OwnerOnboardingScreen(
     var showPin by remember { mutableStateOf(false) }
     var biometricEnabled by remember { mutableStateOf(bioCap != BiometricCapability.UNAVAILABLE) }
     var requireLaunchFaceAuth by remember { mutableStateOf(true) }
+    var showOnboardingFaceScanner by remember { mutableStateOf(false) }
+    var enrolledFaceTemplate by remember { mutableStateOf("") }
 
     var vaultTriggerMode by remember { mutableStateOf(SecretTriggerMode.HEADER_TAP_SEQUENCE) }
     val vaultTapCount by remember { mutableIntStateOf(5) }
@@ -388,6 +394,40 @@ fun OwnerOnboardingScreen(
                                 Switch(checked = biometricEnabled, onCheckedChange = { biometricEnabled = it })
                             }
                         }
+
+                        if (requireLaunchFaceAuth) {
+                            OutlinedButton(
+                                onClick = { showOnboardingFaceScanner = !showOnboardingFaceScanner },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Face, contentDescription = null, tint = if (enrolledFaceTemplate.isNotBlank()) RoyalGold else CyberCyan)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (enrolledFaceTemplate.isNotBlank()) {
+                                        "Face Enrolled (Tap to Re-enroll)"
+                                    } else if (showOnboardingFaceScanner) {
+                                        "Hide Front Camera Scanner"
+                                    } else {
+                                        "Enroll Face via Front Camera"
+                                    },
+                                    color = Color.White
+                                )
+                            }
+                            if (showOnboardingFaceScanner) {
+                                FaceScannerComponent(
+                                    mode = FaceScanMode.ENROLL,
+                                    encryptedFaceTemplate = enrolledFaceTemplate,
+                                    accentColor = CyberCyan,
+                                    onVerificationSuccess = {},
+                                    onEnrollmentCompleted = { template ->
+                                        enrolledFaceTemplate = template
+                                        showOnboardingFaceScanner = false
+                                    },
+                                    onVerificationFailed = { msg -> errorMsg = msg }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -535,6 +575,7 @@ fun OwnerOnboardingScreen(
                                 pin,
                                 biometricEnabled,
                                 requireLaunchFaceAuth,
+                                enrolledFaceTemplate,
                                 vaultTriggerMode,
                                 vaultTapCount,
                                 vaultSecretCode,

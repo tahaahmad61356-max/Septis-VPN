@@ -156,6 +156,8 @@ class MainActivity : FragmentActivity() {
                 val tracks by viewModel.tracks.collectAsStateWithLifecycle()
                 val playlists by viewModel.playlists.collectAsStateWithLifecycle()
                 val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+                val audioPermissionGranted by viewModel.audioPermissionGranted.collectAsStateWithLifecycle()
+                val isScanningLibrary by viewModel.isScanningLibrary.collectAsStateWithLifecycle()
                 val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
                 val servers by viewModel.servers.collectAsStateWithLifecycle()
                 val deviceProfiles by viewModel.deviceProfiles.collectAsStateWithLifecycle()
@@ -175,8 +177,10 @@ class MainActivity : FragmentActivity() {
                     AuthGateScreen(
                         target = activeGate,
                         biometricEnabled = settings.biometricEnabled,
+                        encryptedFaceTemplate = settings.encryptedFaceTemplate,
                         isLockedOut = { viewModel.securityController.isLockedOut() },
                         remainingLockoutSeconds = { viewModel.securityController.remainingLockoutSeconds() },
+                        onSaveFaceTemplate = { template -> viewModel.saveFaceTemplate(template) },
                         onVerifyPinOnly = { pin -> viewModel.verifyPinOnly(pin) },
                         onAllStepsVerified = { verifiedTarget ->
                             viewModel.onAuthenticationSucceeded(verifiedTarget)
@@ -190,9 +194,9 @@ class MainActivity : FragmentActivity() {
                         AppExperience.SPLASH -> SheruSplashScreen(progress = splashProgress)
 
                         AppExperience.ONBOARDING -> OwnerOnboardingScreen(
-                            onCompleteSetup = { pin, bio, launchFace, vMode, vTaps, vCode, vpnMode, vpnTaps, vpnCode ->
+                            onCompleteSetup = { pin, bio, launchFace, faceTemplate, vMode, vTaps, vCode, vpnMode, vpnTaps, vpnCode ->
                                 viewModel.completeOnboarding(
-                                    pin, bio, launchFace, vMode, vTaps, vCode, vpnMode, vpnTaps, vpnCode
+                                    pin, bio, launchFace, faceTemplate, vMode, vTaps, vCode, vpnMode, vpnTaps, vpnCode
                                 )
                             }
                         )
@@ -200,8 +204,10 @@ class MainActivity : FragmentActivity() {
                         AppExperience.APP_LAUNCH_GATE -> AuthGateScreen(
                             target = AuthTarget.APP_LAUNCH,
                             biometricEnabled = settings.biometricEnabled,
+                            encryptedFaceTemplate = settings.encryptedFaceTemplate,
                             isLockedOut = { viewModel.securityController.isLockedOut() },
                             remainingLockoutSeconds = { viewModel.securityController.remainingLockoutSeconds() },
+                            onSaveFaceTemplate = { template -> viewModel.saveFaceTemplate(template) },
                             onVerifyPinOnly = { pin -> viewModel.verifyPinOnly(pin) },
                             onAllStepsVerified = { verifiedTarget ->
                                 viewModel.onAuthenticationSucceeded(verifiedTarget)
@@ -211,10 +217,14 @@ class MainActivity : FragmentActivity() {
 
                         AppExperience.MUSIC_HOME -> MusicPlayerScreen(
                             settings = settings,
+                            settingsStore = viewModel.settingsStore,
                             tracks = tracks,
                             playlists = playlists,
                             playbackState = playbackState,
+                            audioPermissionGranted = audioPermissionGranted,
+                            isScanningLibrary = isScanningLibrary,
                             musicController = viewModel.musicController,
+                            onRefreshLocalMusic = { viewModel.refreshLocalMusic() },
                             onImportAudioUris = { uris -> viewModel.importAudioUris(uris, this@MainActivity) },
                             onThemeChange = { mode -> viewModel.setThemeMode(mode) },
                             onLauncherIconPresetChanged = { preset -> viewModel.setLauncherIconPreset(preset) },
@@ -234,6 +244,7 @@ class MainActivity : FragmentActivity() {
                                 backupManager = viewModel.backupManager,
                                 onInteraction = { viewModel.securityController.recordInteraction() },
                                 onUpdatePin = { newPin -> viewModel.updateOwnerPin(newPin) },
+                                onSaveFaceTemplate = { template -> viewModel.saveFaceTemplate(template) },
                                 onLockVault = { viewModel.lockVaultAndReturnToMusic() },
                                 onHiddenNextLayerActivated = { viewModel.requestVpnAccessFromVault() }
                             )
@@ -278,10 +289,16 @@ class MainActivity : FragmentActivity() {
                                         settings = settings,
                                         settingsStore = viewModel.settingsStore,
                                         backupManager = viewModel.backupManager,
+                                        servers = servers,
                                         installedApps = installedApps,
                                         hasAccelerometer = viewModel.gestureManager.hasAccelerometer,
                                         onRefreshInstalledApps = { viewModel.refreshInstalledApps() },
-                                        onUpdatePin = { newPin -> viewModel.updateOwnerPin(newPin) }
+                                        onAddOrUpdateServer = { id, n, c, city, cfg, prio, pref, en, cb ->
+                                            viewModel.addOrUpdateServer(id, n, c, city, cfg, prio, pref, en, cb)
+                                        },
+                                        onSaveFaceTemplate = { template -> viewModel.saveFaceTemplate(template) },
+                                        onUpdatePin = { newPin -> viewModel.updateOwnerPin(newPin) },
+                                        onBackToDashboard = { viewModel.selectPrivateTab(PrivateTab.VPN_DASHBOARD) }
                                     )
 
                                     PrivateTab.ADMIN_PANEL -> AdminPanelScreen(

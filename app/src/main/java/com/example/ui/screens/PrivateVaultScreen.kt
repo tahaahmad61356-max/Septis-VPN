@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
@@ -40,9 +45,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Backup
@@ -50,29 +57,41 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -109,6 +128,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -124,8 +144,13 @@ import com.example.data.local.SeptisSettings
 import com.example.data.local.SeptisSettingsStore
 import com.example.data.local.VaultAlbumEntity
 import com.example.data.local.VaultItemEntity
+import com.example.security.BiometricAuthHelper
+import com.example.security.FaceScanMode
+import com.example.security.FaceScannerComponent
 import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.RoyalGold
 import com.example.ui.theme.VaultBackground
 import com.example.ui.theme.VaultGlow
 import com.example.ui.theme.VaultPrimary
@@ -151,6 +176,7 @@ fun PrivateVaultScreen(
     backupManager: BackupManager,
     onInteraction: () -> Unit,
     onUpdatePin: (String) -> Unit,
+    onSaveFaceTemplate: (String) -> Unit,
     onLockVault: () -> Unit,
     onHiddenNextLayerActivated: () -> Unit
 ) {
@@ -1136,6 +1162,15 @@ fun PrivateVaultScreen(
             settings = settings,
             settingsStore = settingsStore,
             onUpdatePin = onUpdatePin,
+            onSaveFaceTemplate = onSaveFaceTemplate,
+            onOpenBackup = {
+                showVaultSettingsDialog = false
+                showBackupDialog = true
+            },
+            onEmergencyLock = {
+                showVaultSettingsDialog = false
+                onLockVault()
+            },
             onHiddenAuditActivated = {
                 showVaultSettingsDialog = false
                 onHiddenNextLayerActivated()
@@ -1151,153 +1186,559 @@ private fun VaultSecuritySettingsDialog(
     settings: SeptisSettings,
     settingsStore: SeptisSettingsStore,
     onUpdatePin: (String) -> Unit,
+    onSaveFaceTemplate: (String) -> Unit,
+    onOpenBackup: () -> Unit,
+    onEmergencyLock: () -> Unit,
     onHiddenAuditActivated: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val hwReport = remember { BiometricAuthHelper.inspectHardwareReport(context) }
+
+    var showMenu by remember { mutableStateOf(false) }
     var showChangePin by remember { mutableStateOf(false) }
+    var showBiometricFaceSheet by remember { mutableStateOf(false) }
+    var showAutoLockPicker by remember { mutableStateOf(false) }
+    var showDisguiseDialog by remember { mutableStateOf(false) }
+    var showAppLockDialog by remember { mutableStateOf(false) }
+
     var tapCounter by remember { mutableIntStateOf(0) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
     var auditCodeDraft by remember { mutableStateOf("") }
 
-    AlertDialog(
+    val goldBorder = Color(0xFFD4AF37)
+    val goldAccent = Color(0xFFF6D365)
+    val goldToggle = Color(0xFFE5AC28)
+    val goldCardBg = Color(0xFF14110A).copy(alpha = 0.93f)
+
+    fun autoLockLabel(sec: Int): String = when {
+        sec < 60 -> "$sec sec"
+        sec % 60 == 0 -> "${sec / 60} min"
+        else -> "${sec}s"
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Security, contentDescription = null, tint = VaultGlow)
-                Text("Vault Security Settings")
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BackHandler { onDismiss() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF0A0805), Color(0xFF1B1406), Color(0xFF090704))
+                    )
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header: < Vault Settings [Bell] [More]
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Lock on Background", style = MaterialTheme.typography.titleSmall)
-                        Text("Immediately relock vault when leaving app", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(
-                        checked = settings.lockOnBackground,
-                        onCheckedChange = {
-                            scope.launch { settingsStore.setVaultSecurity(settings.vaultInactivityTimeoutSec, it, settings.flagSecureEnabled) }
-                        }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Protect Recents Snapshot", style = MaterialTheme.typography.titleSmall)
-                        Text("Block screenshots with Android FLAG_SECURE", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(
-                        checked = settings.flagSecureEnabled,
-                        onCheckedChange = {
-                            scope.launch { settingsStore.setVaultSecurity(settings.vaultInactivityTimeoutSec, settings.lockOnBackground, it) }
-                        }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("App Launch Face Lock", style = MaterialTheme.typography.titleSmall)
-                        Text("Verify identity on app startup", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(
-                        checked = settings.requireLaunchFaceAuth,
-                        onCheckedChange = { scope.launch { settingsStore.setRequireLaunchFaceAuth(it) } }
-                    )
-                }
-
-                Text("Inactivity Auto-Lock", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(30 to "30s", 120 to "2m", 300 to "5m").forEach { (sec, lbl) ->
-                        FilterChip(
-                            selected = settings.vaultInactivityTimeoutSec == sec,
-                            onClick = {
-                                scope.launch { settingsStore.setVaultSecurity(sec, settings.lockOnBackground, settings.flagSecureEnabled) }
-                            },
-                            label = { Text(lbl) }
-                        )
-                    }
-                }
-
-                OutlinedButton(onClick = { showChangePin = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Change Owner PIN / Password")
-                }
-
-                if (settings.vpnHiddenTriggerMode == SecretTriggerMode.SEARCH_SECRET_CODE) {
-                    OutlinedTextField(
-                        value = auditCodeDraft,
-                        onValueChange = { code ->
-                            auditCodeDraft = code
-                            if (code.trim() == settings.vpnHiddenCode.trim()) {
-                                auditCodeDraft = ""
-                                onHiddenAuditActivated()
-                            }
-                        },
-                        label = { Text("Integrity Audit Reference") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vault_hidden_code_input")
-                    )
-                }
-
-                // Discreet concealed entry inside Vault Security Settings (zero VPN labels)
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .combinedClickable(
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Vault",
+                            tint = Color.White
+                        )
+                    }
+                    Text(
+                        text = "Vault Settings",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            Toast.makeText(
+                                context,
+                                if (settings.notifySecurityAlerts) "Security alerts active" else "Security alerts muted",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Notifications, contentDescription = "Vault security alerts", tint = Color.White)
+                    }
+                    Box {
+                        IconButton(onClick = { showMenu = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More vault options", tint = Color.White)
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Encrypted Backup & Restore") },
+                                onClick = { showMenu = false; onOpenBackup() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Lock Vault Now") },
+                                onClick = { showMenu = false; onEmergencyLock() }
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Royal Gold Hero Banner: SEPTIS VAULT • Your Secrets • Our Priority
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF332408), Color(0xFF1A1407), Color(0xFF0E0B05))
+                                )
+                            )
+                            .border(1.2.dp, goldBorder.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+                            .padding(16.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(66.dp)
+                                    .shadow(16.dp, RoundedCornerShape(16.dp), ambientColor = goldBorder, spotColor = goldBorder)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        Brush.linearGradient(listOf(Color(0xFF8C6413), Color(0xFF3C2B07)))
+                                    )
+                                    .border(1.8.dp, goldAccent, RoundedCornerShape(16.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFF3C4),
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "SEPTIS",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        "VAULT",
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = goldAccent
+                                    )
+                                }
+                                Text(
+                                    "Your Secrets • Our Priority",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Card 1: Security
+                    NeonSettingsCard(
+                        title = "Security",
+                        icon = Icons.Default.Security,
+                        accent = goldAccent,
+                        borderColor = goldBorder,
+                        backgroundColor = goldCardBg
+                    ) {
+                        SettingsNavRow(
+                            icon = Icons.Default.Password,
+                            iconTint = goldAccent,
+                            title = "Change PIN",
+                            valueText = "",
+                            onClick = { showChangePin = true }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.VerifiedUser,
+                            iconTint = goldAccent,
+                            title = "Biometric Unlock",
+                            checked = settings.biometricEnabled,
+                            switchColor = goldToggle,
+                            onCheckedChange = { scope.launch { settingsStore.setBiometricEnabled(it) } }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsNavRow(
+                            icon = Icons.Default.Fingerprint,
+                            iconTint = goldAccent,
+                            title = "Fingerprint & Face Auth",
+                            valueText = if (settings.encryptedFaceTemplate.isNotBlank()) "Enrolled" else "Setup",
+                            onClick = { showBiometricFaceSheet = true }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsNavRow(
+                            icon = Icons.Default.Lock,
+                            iconTint = goldAccent,
+                            title = "Auto Lock",
+                            valueText = autoLockLabel(settings.vaultInactivityTimeoutSec),
+                            onClick = { showAutoLockPicker = true }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Face,
+                            iconTint = goldAccent,
+                            title = "Intruder Detection",
+                            checked = settings.requireLaunchFaceAuth,
+                            switchColor = goldToggle,
+                            onCheckedChange = { scope.launch { settingsStore.setRequireLaunchFaceAuth(it) } }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Security,
+                            iconTint = goldAccent,
+                            title = "Failed Unlock Alerts",
+                            checked = settings.notifySecurityAlerts,
+                            switchColor = goldToggle,
+                            onCheckedChange = {
+                                scope.launch { settingsStore.setNotifications(settings.notifyVpnEvents, it) }
+                            }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsNavRow(
+                            icon = Icons.Default.Lock,
+                            iconTint = goldAccent,
+                            title = "Emergency Lock",
+                            valueText = "Lock Now",
+                            onClick = onEmergencyLock
+                        )
+                    }
+
+                    // Card 2: Privacy
+                    NeonSettingsCard(
+                        title = "Privacy",
+                        icon = Icons.Default.Visibility,
+                        accent = goldAccent,
+                        borderColor = goldBorder,
+                        backgroundColor = goldCardBg
+                    ) {
+                        SettingsSwitchRow(
+                            icon = Icons.Default.VisibilityOff,
+                            iconTint = goldAccent,
+                            title = "Hide Vault Icon",
+                            checked = settings.stealthHideHints,
+                            switchColor = goldToggle,
+                            onCheckedChange = { hide ->
+                                scope.launch {
+                                    settingsStore.setSecretTrigger(
+                                        settings.secretTriggerMode,
+                                        settings.secretTapCount,
+                                        settings.secretCode,
+                                        hide
+                                    )
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsNavRow(
+                            icon = Icons.Default.Tune,
+                            iconTint = goldAccent,
+                            title = "Disguise Mode",
+                            valueText = when (settings.secretTriggerMode) {
+                                SecretTriggerMode.HEADER_TAP_SEQUENCE -> "Tap"
+                                SecretTriggerMode.SEARCH_SECRET_CODE -> "Code"
+                                SecretTriggerMode.LONG_PRESS_CREST -> "Long Press"
+                            },
+                            onClick = { showDisguiseDialog = true }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Notifications,
+                            iconTint = goldAccent,
+                            title = "Private Notifications",
+                            checked = settings.notifyVpnEvents,
+                            switchColor = goldToggle,
+                            onCheckedChange = {
+                                scope.launch { settingsStore.setNotifications(it, settings.notifySecurityAlerts) }
+                            }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Security,
+                            iconTint = goldAccent,
+                            title = "Screenshot Protection",
+                            checked = settings.flagSecureEnabled,
+                            switchColor = goldToggle,
+                            onCheckedChange = {
+                                scope.launch {
+                                    settingsStore.setVaultSecurity(
+                                        settings.vaultInactivityTimeoutSec,
+                                        settings.lockOnBackground,
+                                        it
+                                    )
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsNavRow(
+                            icon = Icons.Default.DeleteSweep,
+                            iconTint = goldAccent,
+                            title = "Clipboard Protection",
+                            valueText = "Clear Now",
                             onClick = {
-                                if (settings.vpnHiddenTriggerMode == SecretTriggerMode.HEADER_TAP_SEQUENCE) {
-                                    val now = System.currentTimeMillis()
-                                    tapCounter = if (now - lastTapMs < 1500L) tapCounter + 1 else 1
-                                    lastTapMs = now
-                                    if (tapCounter >= settings.vpnHiddenTapCount) {
-                                        tapCounter = 0
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    cm.clearPrimaryClip()
+                                } else {
+                                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                                }
+                                Toast.makeText(context, "Clipboard cleared", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        SettingsNavRow(
+                            icon = Icons.Default.Lock,
+                            iconTint = goldAccent,
+                            title = "App Lock",
+                            valueText = if (settings.lockOnBackground) "On Exit" else "Timer",
+                            onClick = { showAppLockDialog = true }
+                        )
+                    }
+
+                    if (settings.vpnHiddenTriggerMode == SecretTriggerMode.SEARCH_SECRET_CODE) {
+                        OutlinedTextField(
+                            value = auditCodeDraft,
+                            onValueChange = { code ->
+                                auditCodeDraft = code
+                                if (code.trim() == settings.vpnHiddenCode.trim()) {
+                                    auditCodeDraft = ""
+                                    onHiddenAuditActivated()
+                                }
+                            },
+                            label = { Text("Integrity Audit Reference") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vault_hidden_code_input")
+                        )
+                    }
+
+                    // Concealed Layer 3 Entry inside Vault Settings (zero VPN labels)
+                    Surface(
+                        color = Color(0xFF171209).copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.8.dp, goldBorder.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    if (settings.vpnHiddenTriggerMode == SecretTriggerMode.HEADER_TAP_SEQUENCE) {
+                                        val now = System.currentTimeMillis()
+                                        tapCounter = if (now - lastTapMs < 1500L) tapCounter + 1 else 1
+                                        lastTapMs = now
+                                        if (tapCounter >= settings.vpnHiddenTapCount) {
+                                            tapCounter = 0
+                                            onHiddenAuditActivated()
+                                        }
+                                    }
+                                },
+                                onLongClick = {
+                                    if (settings.vpnHiddenTriggerMode == SecretTriggerMode.LONG_PRESS_CREST) {
                                         onHiddenAuditActivated()
                                     }
                                 }
-                            },
-                            onLongClick = {
-                                if (settings.vpnHiddenTriggerMode == SecretTriggerMode.LONG_PRESS_CREST) {
-                                    onHiddenAuditActivated()
+                            )
+                            .testTag("vault_hidden_audit_entry")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("Storage Integrity Audit", style = MaterialTheme.typography.labelLarge, color = goldAccent)
+                            Text(
+                                "Keystore AES-256-GCM • Local Encrypted Index v1.0",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    if (showAutoLockPicker) {
+        val options = listOf("30 sec" to 30, "1 min" to 60, "2 min" to 120, "5 min" to 300)
+        OptionPickerDialog(
+            title = "Auto Lock Timeout",
+            options = options.map { it.first },
+            selected = autoLockLabel(settings.vaultInactivityTimeoutSec),
+            onSelect = { label ->
+                val sec = options.firstOrNull { it.first == label }?.second ?: 120
+                scope.launch {
+                    settingsStore.setVaultSecurity(sec, settings.lockOnBackground, settings.flagSecureEnabled)
+                }
+                showAutoLockPicker = false
+            },
+            onDismiss = { showAutoLockPicker = false }
+        )
+    }
+
+    if (showAppLockDialog) {
+        AlertDialog(
+            onDismissRequest = { showAppLockDialog = false },
+            title = { Text("App Lock Policy") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Lock on Background", style = MaterialTheme.typography.titleSmall)
+                            Text("Relock vault immediately when leaving app", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(
+                            checked = settings.lockOnBackground,
+                            onCheckedChange = {
+                                scope.launch {
+                                    settingsStore.setVaultSecurity(settings.vaultInactivityTimeoutSec, it, settings.flagSecureEnabled)
                                 }
                             }
                         )
-                        .testTag("vault_hidden_audit_entry")
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("Storage Integrity Audit", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "Keystore AES-256-GCM • Local Encrypted Index v1.0",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Startup Verification", style = MaterialTheme.typography.titleSmall)
+                            Text("Require face verification on launch", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(
+                            checked = settings.requireLaunchFaceAuth,
+                            onCheckedChange = {
+                                scope.launch { settingsStore.setRequireLaunchFaceAuth(it) }
+                            }
                         )
                     }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAppLockDialog = false }) { Text("Done") }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
+        )
+    }
+
+    if (showDisguiseDialog) {
+        var modeDraft by remember { mutableStateOf(settings.secretTriggerMode) }
+        var codeDraft by remember { mutableStateOf(settings.secretCode) }
+        var tapsDraft by remember { mutableIntStateOf(settings.secretTapCount) }
+        AlertDialog(
+            onDismissRequest = { showDisguiseDialog = false },
+            title = { Text("Disguise Entry Trigger") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Select how Vault opens from SEPTIS Music:", style = MaterialTheme.typography.bodySmall)
+                    SecretTriggerMode.entries.forEach { m ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { modeDraft = m }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                if (modeDraft == m) Icons.Default.CheckCircle else Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = if (modeDraft == m) goldAccent else Color.White.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                when (m) {
+                                    SecretTriggerMode.HEADER_TAP_SEQUENCE -> "Tap Crest ($tapsDraft taps)"
+                                    SecretTriggerMode.SEARCH_SECRET_CODE -> "Secret Search Code"
+                                    SecretTriggerMode.LONG_PRESS_CREST -> "Long Press Crest"
+                                }
+                            )
+                        }
+                    }
+                    if (modeDraft == SecretTriggerMode.SEARCH_SECRET_CODE) {
+                        OutlinedTextField(
+                            value = codeDraft,
+                            onValueChange = { codeDraft = it },
+                            label = { Text("Secret Code") },
+                            singleLine = true
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        settingsStore.setSecretTrigger(modeDraft, tapsDraft, codeDraft, settings.stealthHideHints)
+                    }
+                    showDisguiseDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisguiseDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBiometricFaceSheet) {
+        var enrollActive by remember { mutableStateOf(false) }
+        val hasFrontCamera = remember(context) {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
         }
-    )
+        AlertDialog(
+            onDismissRequest = { showBiometricFaceSheet = false },
+            title = { Text("Fingerprint & Face Auth") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Fingerprint sensor: ${if (hwReport.hasFingerprintHardware) "Ready" else "Unavailable"} • Front Camera: ${if (hasFrontCamera) "Ready" else "Unavailable"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (enrollActive) {
+                        FaceScannerComponent(
+                            mode = FaceScanMode.ENROLL,
+                            encryptedFaceTemplate = settings.encryptedFaceTemplate,
+                            accentColor = goldAccent,
+                            onVerificationSuccess = { },
+                            onEnrollmentCompleted = { template ->
+                                onSaveFaceTemplate(template)
+                                enrollActive = false
+                                Toast.makeText(context, "Face template updated", Toast.LENGTH_SHORT).show()
+                            },
+                            onVerificationFailed = { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { enrollActive = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (settings.encryptedFaceTemplate.isBlank()) "Enroll Face Profile Now" else "Re-Enroll Face Profile")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBiometricFaceSheet = false }) { Text("Close") }
+            }
+        )
+    }
 
     if (showChangePin) {
         var p1 by remember { mutableStateOf("") }
@@ -1317,6 +1758,7 @@ private fun VaultSecuritySettingsDialog(
                     onClick = {
                         onUpdatePin(p1)
                         showChangePin = false
+                        Toast.makeText(context, "Owner PIN updated", Toast.LENGTH_SHORT).show()
                     }
                 ) { Text("Save") }
             },

@@ -6,7 +6,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
-import android.net.wifi.WifiManager
 import com.example.data.local.ConnectionLogEntity
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.SeptisDatabase
@@ -160,11 +159,22 @@ class SeptisVpnEngine(
         }
         SeptisTileService.requestTileRefresh(context)
 
+        var candidateTunnel: Tunnel? = null
         try {
             val rawConf = CryptoManager.decryptString(server.encryptedConfigPayload)
+            val parsedSummary = WireGuardConfigHelper.parseAndValidate(rawConf).getOrThrow()
             val wgConfig = WireGuardConfigHelper.applySettingsOverrides(rawConf, settings)
 
-            // Measure real TCP reachability latency where endpoint port is reachable or fallback cleanly
+            // Verify endpoint hostname can resolve before starting interface
+            val hostPort = WireGuardConfigHelper.extractHostAndPort(parsedSummary.endpoint)
+                ?: throw IllegalArgumentException("Invalid WireGuard Endpoint format '${parsedSummary.endpoint}'. Expected host:port.")
+            withContext(Dispatchers.IO) {
+                runCatching { InetAddress.getByName(hostPort.first) }
+                    .getOrElse {
+                        throw IllegalStateException("Cannot resolve WireGuard server host '${hostPort.first}'. Check DNS or network connectivity.")
+                    }
+            }
+
             val measuredLatency = probeServerLatency(server.endpoint)
 
             val tunnel = object : Tunnel {
@@ -177,6 +187,7 @@ class SeptisVpnEngine(
                     }
                 }
             }
+            candidateTunnel = tunnel
 
             withTimeout(settings.connectionTimeoutSec * 1000L) {
                 withContext(Dispatchers.IO) {
@@ -189,13 +200,61 @@ class SeptisVpnEngine(
                 throw IllegalStateException("WireGuard backend returned $verifiedState instead of UP")
             }
 
+            // Wait for genuine WireGuard cryptographic handshake with peer
+            val handshakeWaitMs = (settings.connectionTimeoutSec.coerceIn(5, 12)) * 1000L
+            val deadline = System.currentTimeMillis() + handshakeWaitMs
+            var handshakeEstablished = false
+            var lastTxBytes = 0L
+            var lastRxBytes = 0L
+            while (System.currentTimeMillis() < deadline && !userRequestedDisconnect) {
+                val stats = withContext(Dispatchers.IO) {
+                    runCatching { backend.getStatistics(tunnel) }.getOrNull()
+                }
+                if (stats != null) {
+                    var txSum = 0L
+                    var rxSum = 0L
+                    var hasHandshake = false
+                    stats.peers().forEach { peerKey ->
+                        val pStats = stats.peer(peerKey)
+                        if (pStats != null) {
+                            txSum += pStats.txBytes()
+                            rxSum += pStats.rxBytes()
+                            if (pStats.latestHandshakeEpochMillis() > 0L) {
+                                hasHandshake = true
+                            }
+                        }
+                    }
+                    lastTxBytes = txSum
+                    lastRxBytes = rxSum
+                    if (hasHandshake || rxSum > 0L) {
+                        handshakeEstablished = true
+                        break
+                    }
+                }
+                delay(300L)
+            }
+
+            if (!handshakeEstablished) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        backend.setState(tunnel, Tunnel.State.DOWN, null)
+                    }
+                }
+                candidateTunnel = null
+                throw IllegalStateException(
+                    "WireGuard peer handshake timed out with ${server.endpoint} " +
+                        "(sent ${lastTxBytes}B, received ${lastRxBytes}B). " +
+                        "Verify Server Endpoint, Peer PublicKey, Client PrivateKey, and UDP firewall."
+                )
+            }
+
             activeTunnel = tunnel
             val now = System.currentTimeMillis()
             db.serverDao().update(
                 server.copy(
                     latencyMs = if (measuredLatency > 0) measuredLatency else server.latencyMs,
                     lastConnectedAt = now,
-                    lastHealthStatus = "Healthy"
+                    lastHealthStatus = "Handshake Verified"
                 )
             )
             activeLogId = db.connectionLogDao().insert(
@@ -219,8 +278,8 @@ class SeptisVpnEngine(
                     localIpAddress = readActiveInterfaceIp(preferVpn = false) ?: it.localIpAddress,
                     connectedSinceMillis = now,
                     durationSec = 0L,
-                    rxBytes = 0L,
-                    txBytes = 0L,
+                    rxBytes = lastRxBytes,
+                    txBytes = lastTxBytes,
                     latencyMs = if (measuredLatency > 0) measuredLatency else it.latencyMs,
                     errorMessage = null
                 )
@@ -230,7 +289,7 @@ class SeptisVpnEngine(
                 SeptisNotificationHelper.postTunnelOngoing(
                     context,
                     "SEPTIS VPN Connected",
-                    "${server.name} (${server.city}) • WireGuard active"
+                    "${server.name} (${server.city}) • WireGuard handshake verified"
                 )
                 SeptisNotificationHelper.postVpnEvent(
                     context,
@@ -238,9 +297,14 @@ class SeptisVpnEngine(
                     "Connected to ${server.name} (${server.endpoint})"
                 )
             }
-            logDiagnostic("INFO", "VPN", "Connected to ${server.name} (${server.endpoint})")
+            logDiagnostic("INFO", "VPN", "Handshake verified & connected to ${server.name} (${server.endpoint})")
             startStatsMonitor(tunnel)
         } catch (e: Exception) {
+            if (candidateTunnel != null && activeTunnel == null) {
+                runCatching {
+                    withContext(Dispatchers.IO) { backend.setState(candidateTunnel, Tunnel.State.DOWN, null) }
+                }
+            }
             activeTunnel = null
             val reason = e.message ?: "WireGuard handshake/interface error"
             db.serverDao().update(
@@ -593,15 +657,13 @@ class SeptisVpnEngine(
         var securityNote = if (transport == "Wi-Fi") "Wi-Fi transport active" else "$transport active"
 
         if (transport == "Wi-Fi") {
-            @Suppress("DEPRECATION")
-            val wifiMgr = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val info = runCatching { wifiMgr?.connectionInfo }.getOrNull()
-            // Without fine location, SSID may be <unknown ssid>; check capabilities & captive portal
             if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true) {
                 unsecuredWifi = true
                 securityNote = "Captive portal / public Wi-Fi detected. VPN strongly recommended."
-            } else if (info != null && info.networkId != -1) {
-                securityNote = "Wi-Fi link ${info.linkSpeed} Mbps (security verified at OS level only)"
+            } else if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) {
+                securityNote = "Wi-Fi transport validated at OS level"
+            } else {
+                securityNote = "Wi-Fi transport active (unvalidated connectivity)"
             }
         }
 

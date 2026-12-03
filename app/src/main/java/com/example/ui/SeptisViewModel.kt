@@ -75,6 +75,8 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
     val securityState: StateFlow<SecuritySessionState> = securityController.state
     val vpnState: StateFlow<VpnEngineState> = vpnEngine.state
     val playbackState: StateFlow<MusicPlaybackState> = musicController.playbackState
+    val audioPermissionGranted: StateFlow<Boolean> = musicController.audioPermissionGranted
+    val isScanningLibrary: StateFlow<Boolean> = musicController.isScanningLibrary
     val speedTestState: StateFlow<SpeedTestLiveState> = speedTestEngine.state
 
     val tracks: StateFlow<List<LocalTrackEntity>> = musicController.tracksFlow
@@ -126,10 +128,11 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
     private fun initializeApp() {
         viewModelScope.launch {
             _splashProgress.value = 0.35f
-            musicController.ensureSeededTracks()
+            musicController.syncDeviceMediaStore()
             _splashProgress.value = 0.65f
             vaultManager.ensureDefaultAlbum()
             val loadedSettings = settingsStore.settingsFlow.first()
+            musicController.setPlaybackSpeed(loadedSettings.musicPlaybackSpeed)
             _splashProgress.value = 1.0f
             delay(650L)
 
@@ -224,6 +227,7 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
         pin: String,
         biometricEnabled: Boolean,
         requireLaunchFaceAuth: Boolean,
+        encryptedFaceTemplate: String,
         vaultTriggerMode: SecretTriggerMode,
         vaultTapCount: Int,
         vaultSecretCode: String,
@@ -236,11 +240,28 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
             settingsStore.setOwnerPin(hash, salt)
             settingsStore.setBiometricEnabled(biometricEnabled)
             settingsStore.setRequireLaunchFaceAuth(requireLaunchFaceAuth)
+            if (encryptedFaceTemplate.isNotBlank()) {
+                settingsStore.setFaceTemplate(encryptedFaceTemplate)
+            }
             settingsStore.setSecretTrigger(vaultTriggerMode, vaultTapCount, vaultSecretCode, stealth = true)
             settingsStore.setVpnHiddenTrigger(vpnTriggerMode, vpnTapCount, vpnSecretCode)
             securityController.unlockTarget(AuthTarget.APP_LAUNCH)
             musicController.connectController()
+            musicController.syncDeviceMediaStore()
             _experience.value = AppExperience.MUSIC_HOME
+        }
+    }
+
+    fun saveFaceTemplate(encryptedTemplate: String) {
+        viewModelScope.launch {
+            settingsStore.setFaceTemplate(encryptedTemplate)
+        }
+    }
+
+    fun refreshLocalMusic() {
+        viewModelScope.launch {
+            musicController.refreshPermissionState()
+            musicController.syncDeviceMediaStore()
         }
     }
 

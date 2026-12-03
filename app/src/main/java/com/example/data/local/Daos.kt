@@ -103,10 +103,10 @@ interface VaultDao {
 
 @Dao
 interface MusicDao {
-    @Query("SELECT * FROM local_tracks ORDER BY isBundled DESC, title ASC")
+    @Query("SELECT * FROM local_tracks WHERE isBundled = 0 ORDER BY title ASC")
     fun observeTracks(): Flow<List<LocalTrackEntity>>
 
-    @Query("SELECT * FROM local_tracks")
+    @Query("SELECT * FROM local_tracks WHERE isBundled = 0 ORDER BY title ASC")
     suspend fun getTracksOnce(): List<LocalTrackEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -120,6 +120,15 @@ interface MusicDao {
 
     @Query("DELETE FROM local_tracks WHERE id = :id")
     suspend fun deleteTrack(id: Long)
+
+    @Query("DELETE FROM local_tracks WHERE isBundled = 1")
+    suspend fun deleteBundledTracks()
+
+    @Query("DELETE FROM local_tracks WHERE category != 'Imported' AND uriString NOT IN (:activeUris)")
+    suspend fun deleteRemovedMediaStoreTracks(activeUris: List<String>)
+
+    @Query("DELETE FROM local_tracks WHERE category != 'Imported'")
+    suspend fun deleteAllMediaStoreTracks()
 
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>

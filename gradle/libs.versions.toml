@@ -46,6 +46,7 @@ media3 = "1.11.1"
 biometric = "1.1.0"
 zxingCore = "3.5.3"
 kotlinxSerializationJson = "1.8.0"
+mlkitFaceDetection = "16.1.7"
 
 
 [libraries]
@@ -108,6 +109,7 @@ androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.re
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 
 
 [plugins]

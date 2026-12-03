@@ -64,7 +64,19 @@ data class SeptisSettings(
     val vpnHiddenTriggerMode: SecretTriggerMode = SecretTriggerMode.HEADER_TAP_SEQUENCE,
     val vpnHiddenTapCount: Int = 5,
     val vpnHiddenCode: String = "#8489",
-    val launcherIconPreset: String = "PURPLE_MUSIC"
+    val launcherIconPreset: String = "PURPLE_MUSIC",
+    val encryptedFaceTemplate: String = "",
+    val musicAudioQuality: String = "High Quality",
+    val musicPlaybackSpeed: Float = 1.0f,
+    val musicGaplessPlayback: Boolean = true,
+    val musicCrossfadeSec: Int = 5,
+    val musicRememberPosition: Boolean = true,
+    val musicAutoPlay: Boolean = false,
+    val musicVolumeNormalization: Boolean = true,
+    val musicEqPreset: String = "Neon Bass",
+    val musicBassBoost: Boolean = true,
+    val musicVirtualizer: String = "Wide Stereo",
+    val musicReverb: String = "Off"
 )
 
 class SeptisSettingsStore(private val context: Context) {
@@ -112,6 +124,18 @@ class SeptisSettingsStore(private val context: Context) {
         val VPN_HIDDEN_TAP_COUNT = intPreferencesKey("vpn_hidden_tap_count")
         val VPN_HIDDEN_CODE = stringPreferencesKey("vpn_hidden_code")
         val LAUNCHER_ICON_PRESET = stringPreferencesKey("launcher_icon_preset")
+        val ENCRYPTED_FACE_TEMPLATE = stringPreferencesKey("encrypted_face_template")
+        val MUSIC_AUDIO_QUALITY = stringPreferencesKey("music_audio_quality")
+        val MUSIC_PLAYBACK_SPEED = floatPreferencesKey("music_playback_speed")
+        val MUSIC_GAPLESS = booleanPreferencesKey("music_gapless")
+        val MUSIC_CROSSFADE_SEC = intPreferencesKey("music_crossfade_sec")
+        val MUSIC_REMEMBER_POS = booleanPreferencesKey("music_remember_pos")
+        val MUSIC_AUTO_PLAY = booleanPreferencesKey("music_auto_play")
+        val MUSIC_VOL_NORM = booleanPreferencesKey("music_vol_norm")
+        val MUSIC_EQ_PRESET = stringPreferencesKey("music_eq_preset")
+        val MUSIC_BASS_BOOST = booleanPreferencesKey("music_bass_boost")
+        val MUSIC_VIRTUALIZER = stringPreferencesKey("music_virtualizer")
+        val MUSIC_REVERB = stringPreferencesKey("music_reverb")
     }
 
     val settingsFlow: Flow<SeptisSettings> = context.septisDataStore.data.map { prefs ->
@@ -158,7 +182,19 @@ class SeptisSettingsStore(private val context: Context) {
             vpnHiddenTriggerMode = runCatching { SecretTriggerMode.valueOf(prefs[Keys.VPN_HIDDEN_TRIGGER_MODE] ?: "HEADER_TAP_SEQUENCE") }.getOrDefault(SecretTriggerMode.HEADER_TAP_SEQUENCE),
             vpnHiddenTapCount = prefs[Keys.VPN_HIDDEN_TAP_COUNT] ?: 5,
             vpnHiddenCode = prefs[Keys.VPN_HIDDEN_CODE] ?: "#8489",
-            launcherIconPreset = prefs[Keys.LAUNCHER_ICON_PRESET] ?: "PURPLE_MUSIC"
+            launcherIconPreset = prefs[Keys.LAUNCHER_ICON_PRESET] ?: "PURPLE_MUSIC",
+            encryptedFaceTemplate = prefs[Keys.ENCRYPTED_FACE_TEMPLATE] ?: "",
+            musicAudioQuality = prefs[Keys.MUSIC_AUDIO_QUALITY] ?: "High Quality",
+            musicPlaybackSpeed = prefs[Keys.MUSIC_PLAYBACK_SPEED] ?: 1.0f,
+            musicGaplessPlayback = prefs[Keys.MUSIC_GAPLESS] ?: true,
+            musicCrossfadeSec = prefs[Keys.MUSIC_CROSSFADE_SEC] ?: 5,
+            musicRememberPosition = prefs[Keys.MUSIC_REMEMBER_POS] ?: true,
+            musicAutoPlay = prefs[Keys.MUSIC_AUTO_PLAY] ?: false,
+            musicVolumeNormalization = prefs[Keys.MUSIC_VOL_NORM] ?: true,
+            musicEqPreset = prefs[Keys.MUSIC_EQ_PRESET] ?: "Neon Bass",
+            musicBassBoost = prefs[Keys.MUSIC_BASS_BOOST] ?: true,
+            musicVirtualizer = prefs[Keys.MUSIC_VIRTUALIZER] ?: "Wide Stereo",
+            musicReverb = prefs[Keys.MUSIC_REVERB] ?: "Off"
         )
     }
 
@@ -249,5 +285,33 @@ class SeptisSettingsStore(private val context: Context) {
     }
     suspend fun setActiveDeviceName(name: String) = update {
         it[Keys.ACTIVE_DEVICE_NAME] = name
+    }
+    suspend fun setFaceTemplate(encryptedTemplate: String) = update {
+        it[Keys.ENCRYPTED_FACE_TEMPLATE] = encryptedTemplate
+    }
+    suspend fun setMusicPreferences(
+        audioQuality: String,
+        playbackSpeed: Float,
+        gaplessPlayback: Boolean,
+        crossfadeSec: Int,
+        rememberPosition: Boolean,
+        autoPlay: Boolean,
+        volumeNormalization: Boolean,
+        eqPreset: String,
+        bassBoost: Boolean,
+        virtualizer: String,
+        reverb: String
+    ) = update {
+        it[Keys.MUSIC_AUDIO_QUALITY] = audioQuality
+        it[Keys.MUSIC_PLAYBACK_SPEED] = playbackSpeed.coerceIn(0.5f, 2.0f)
+        it[Keys.MUSIC_GAPLESS] = gaplessPlayback
+        it[Keys.MUSIC_CROSSFADE_SEC] = crossfadeSec.coerceIn(0, 12)
+        it[Keys.MUSIC_REMEMBER_POS] = rememberPosition
+        it[Keys.MUSIC_AUTO_PLAY] = autoPlay
+        it[Keys.MUSIC_VOL_NORM] = volumeNormalization
+        it[Keys.MUSIC_EQ_PRESET] = eqPreset
+        it[Keys.MUSIC_BASS_BOOST] = bassBoost
+        it[Keys.MUSIC_VIRTUALIZER] = virtualizer
+        it[Keys.MUSIC_REVERB] = reverb
     }
 }

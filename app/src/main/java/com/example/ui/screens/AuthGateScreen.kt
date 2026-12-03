@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraFront
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Face
@@ -65,6 +68,8 @@ import com.example.R
 import com.example.security.AuthTarget
 import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricModality
+import com.example.security.FaceScanMode
+import com.example.security.FaceScannerComponent
 import com.example.ui.components.SheruAnimatedMascot
 import com.example.ui.components.SheruSequence
 import com.example.ui.theme.MusicBackground
@@ -90,8 +95,10 @@ private enum class AuthStepType {
 fun AuthGateScreen(
     target: AuthTarget,
     biometricEnabled: Boolean,
+    encryptedFaceTemplate: String,
     isLockedOut: () -> Boolean,
     remainingLockoutSeconds: () -> Long,
+    onSaveFaceTemplate: (String) -> Unit,
     onVerifyPinOnly: (String) -> Boolean,
     onAllStepsVerified: (AuthTarget) -> Unit,
     onCancel: (() -> Unit)?
@@ -116,6 +123,7 @@ fun AuthGateScreen(
     var currentStepIndex by remember(target) { mutableIntStateOf(0) }
     var pinInput by remember(target, currentStepIndex) { mutableStateOf("") }
     var showPinFallback by remember(target, currentStepIndex) { mutableStateOf(false) }
+    var enrollWithCameraActive by remember(target, currentStepIndex) { mutableStateOf(false) }
     var hardwareNotice by remember(target) { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var lockoutSec by remember { mutableLongStateOf(remainingLockoutSeconds()) }
@@ -127,6 +135,7 @@ fun AuthGateScreen(
         hardwareNotice = null
         pinInput = ""
         showPinFallback = false
+        enrollWithCameraActive = false
         if (currentStepIndex + 1 < requiredSteps.size) {
             currentStepIndex++
         } else {
@@ -142,7 +151,7 @@ fun AuthGateScreen(
         lockoutSec = 0L
     }
 
-    fun triggerBiometricStep(step: AuthStepType) {
+    fun triggerFingerprintPrompt() {
         if (isLockedOut()) {
             errorText = "Locked out for ${remainingLockoutSeconds()}s due to repeated failed attempts."
             return
@@ -156,56 +165,21 @@ fun AuthGateScreen(
             }
             return
         }
-
-        val modality = when (step) {
-            AuthStepType.FACE_VERIFY -> BiometricModality.FACE
-            AuthStepType.FINGERPRINT_VERIFY -> BiometricModality.FINGERPRINT
-            AuthStepType.PIN_VERIFY -> BiometricModality.ANY
-        }
-
-        // Honest Android hardware note when second biometric step runs on single-modality/emulator devices
-        if (target == AuthTarget.VAULT && step == AuthStepType.FACE_VERIFY && !hwReport.faceReady) {
-            showPinFallback = true
-            hardwareNotice = "Face verification hardware is not enrolled/supported on this device. Complete second-factor verification using your Owner PIN."
-            return
-        }
-        if (target == AuthTarget.VPN_DASHBOARD && step == AuthStepType.FACE_VERIFY && !hwReport.faceReady) {
-            showPinFallback = true
-            hardwareNotice = "Face biometric unavailable on device. Verify with Fingerprint/Device Biometric or Owner PIN fallback."
-            return
-        }
-        if (step == AuthStepType.FINGERPRINT_VERIFY && !hwReport.fingerprintReady) {
+        if (!hwReport.fingerprintReady) {
             showPinFallback = true
             hardwareNotice = "Fingerprint sensor is not enrolled/supported on this device. Complete this step using your Owner PIN."
             return
         }
 
-        val title = when (step) {
-            AuthStepType.FACE_VERIFY -> when (target) {
-                AuthTarget.APP_LAUNCH -> "SEPTIS Face Verification"
-                AuthTarget.VAULT -> "Step 2: Face Verification"
-                AuthTarget.VPN_DASHBOARD -> "Step 1: Fresh Face Verification"
-                else -> "Face Verification"
-            }
-            AuthStepType.FINGERPRINT_VERIFY -> when (target) {
+        BiometricAuthHelper.authenticate(
+            activity = activity,
+            title = when (target) {
                 AuthTarget.VAULT -> "Step 1: Fingerprint Verification"
                 AuthTarget.VPN_DASHBOARD -> "Step 2: Fingerprint Verification"
                 else -> "Fingerprint Verification"
-            }
-            AuthStepType.PIN_VERIFY -> "Owner Security Verification"
-        }
-
-        val subtitle = when (step) {
-            AuthStepType.FACE_VERIFY -> "Authenticate with device Face biometric hardware"
-            AuthStepType.FINGERPRINT_VERIFY -> "Authenticate with device Fingerprint biometric hardware"
-            AuthStepType.PIN_VERIFY -> "Verify your identity"
-        }
-
-        BiometricAuthHelper.authenticate(
-            activity = activity,
-            title = title,
-            subtitle = subtitle,
-            modality = modality,
+            },
+            subtitle = "Authenticate with device Fingerprint biometric hardware",
+            modality = BiometricModality.FINGERPRINT,
             allowDeviceCredential = false,
             onSuccess = { advanceOrFinish() },
             onFallbackPin = { reason ->
@@ -217,10 +191,15 @@ fun AuthGateScreen(
     }
 
     LaunchedEffect(target, currentStepIndex) {
-        if (currentStep == AuthStepType.PIN_VERIFY) {
-            showPinFallback = true
-        } else {
-            triggerBiometricStep(currentStep)
+        when (currentStep) {
+            AuthStepType.PIN_VERIFY -> showPinFallback = true
+            AuthStepType.FINGERPRINT_VERIFY -> triggerFingerprintPrompt()
+            AuthStepType.FACE_VERIFY -> {
+                if (encryptedFaceTemplate.isBlank()) {
+                    showPinFallback = true
+                    hardwareNotice = "No enrolled face profile stored yet. Enter Owner PIN to unlock or enroll your face via front camera."
+                }
+            }
         }
     }
 
@@ -249,7 +228,6 @@ fun AuthGateScreen(
         else -> VpnBackground
     }
 
-    // Never expose hidden module names on APP_LAUNCH!
     val heading = when (target) {
         AuthTarget.APP_LAUNCH -> "SEPTIS SECURITY"
         AuthTarget.VAULT -> "PRIVATE VAULT GATE"
@@ -269,7 +247,7 @@ fun AuthGateScreen(
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(ObsidianBlack, targetBgEnd)))
             .safeDrawingPadding()
-            .padding(20.dp),
+            .padding(18.dp),
         contentAlignment = Alignment.Center
     ) {
         if (onCancel != null) {
@@ -284,7 +262,9 @@ fun AuthGateScreen(
         }
 
         Column(
-            modifier = Modifier.widthIn(max = 460.dp),
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -296,7 +276,7 @@ fun AuthGateScreen(
                     painter = painterResource(id = targetLogo),
                     contentDescription = heading,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(42.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.5.dp, targetAccent.copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
                     contentScale = ContentScale.Crop
@@ -309,16 +289,17 @@ fun AuthGateScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            SheruAnimatedMascot(
-                sequence = sequence,
-                size = 152.dp,
-                statusMessage = null
-            )
+            if (currentStep != AuthStepType.FACE_VERIFY) {
+                Spacer(modifier = Modifier.height(10.dp))
+                SheruAnimatedMascot(
+                    sequence = sequence,
+                    size = 148.dp,
+                    statusMessage = null
+                )
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Multi-step progress pills
             if (requiredSteps.size > 1) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -337,11 +318,7 @@ fun AuthGateScreen(
                                 .weight(1f)
                                 .border(
                                     1.dp,
-                                    when {
-                                        done -> targetAccent
-                                        active -> targetAccent
-                                        else -> Color.White.copy(alpha = 0.2f)
-                                    },
+                                    if (done || active) targetAccent else Color.White.copy(alpha = 0.2f),
                                     RoundedCornerShape(10.dp)
                                 ),
                             color = when {
@@ -376,17 +353,17 @@ fun AuthGateScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, targetAccent.copy(alpha = 0.4f), RoundedCornerShape(24.dp)),
+                    .border(1.dp, targetAccent.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(24.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val stepTitle = when (currentStep) {
-                        AuthStepType.FACE_VERIFY -> "Face Verification Required"
+                        AuthStepType.FACE_VERIFY -> if (enrollWithCameraActive) "Enroll Owner Face" else "Live Face Verification"
                         AuthStepType.FINGERPRINT_VERIFY -> "Fingerprint Verification Required"
                         AuthStepType.PIN_VERIFY -> "Enter Security Password / PIN"
                     }
@@ -408,17 +385,62 @@ fun AuthGateScreen(
                         )
                     }
 
-                    Text(
-                        text = if (lockoutSec > 0) "Too many failed attempts. Retry in ${lockoutSec}s"
-                        else hardwareNotice ?: hwReport.statusDetail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (lockoutSec > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    // Live Front Camera + Circular Scanning + ML Kit Face Detection
+                    if (currentStep == AuthStepType.FACE_VERIFY && lockoutSec <= 0L) {
+                        val scanMode = if (enrollWithCameraActive) FaceScanMode.ENROLL else FaceScanMode.VERIFY
+                        FaceScannerComponent(
+                            mode = scanMode,
+                            encryptedFaceTemplate = encryptedFaceTemplate,
+                            accentColor = targetAccent,
+                            onVerificationSuccess = { advanceOrFinish() },
+                            onEnrollmentCompleted = { newEncrypted ->
+                                onSaveFaceTemplate(newEncrypted)
+                                enrollWithCameraActive = false
+                                errorText = null
+                                hardwareNotice = "Face enrolled cleanly. Starting verification..."
+                            },
+                            onVerificationFailed = { reason ->
+                                errorText = reason
+                            }
+                        )
 
-                    if (currentStep != AuthStepType.PIN_VERIFY) {
+                        if (encryptedFaceTemplate.isBlank() && !enrollWithCameraActive) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (onVerifyPinOnly(pinInput)) {
+                                        errorText = null
+                                        pinInput = ""
+                                        enrollWithCameraActive = true
+                                    } else {
+                                        errorText = "Enter valid Owner PIN above/below first to authorize Face Enrollment."
+                                        showPinFallback = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_enroll_face_button")
+                            ) {
+                                Icon(Icons.Default.CameraFront, contentDescription = null, tint = targetAccent)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Authorize PIN & Enroll Face Now", color = targetAccent)
+                            }
+                        }
+                    }
+
+                    if (lockoutSec > 0 || !hardwareNotice.isNullOrBlank()) {
+                        Text(
+                            text = if (lockoutSec > 0) "Too many failed attempts. Retry in ${lockoutSec}s"
+                            else hardwareNotice!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (lockoutSec > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    if (currentStep == AuthStepType.FINGERPRINT_VERIFY) {
                         Button(
-                            onClick = { triggerBiometricStep(currentStep) },
+                            onClick = { triggerFingerprintPrompt() },
                             enabled = lockoutSec <= 0 && biometricEnabled,
                             colors = ButtonDefaults.buttonColors(containerColor = targetButtonBg, contentColor = targetButtonFg),
                             shape = RoundedCornerShape(14.dp),
@@ -427,12 +449,28 @@ fun AuthGateScreen(
                                 .height(48.dp)
                                 .testTag("auth_biometric_button")
                         ) {
-                            Icon(stepIcon, contentDescription = null)
+                            Icon(Icons.Default.Fingerprint, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (currentStep == AuthStepType.FACE_VERIFY) "Verify Face" else "Verify Fingerprint",
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text("Verify Fingerprint", fontWeight = FontWeight.Bold)
+                        }
+                    } else if (currentStep == AuthStepType.FACE_VERIFY && hwReport.faceReady && biometricEnabled && activity != null) {
+                        OutlinedButton(
+                            onClick = {
+                                BiometricAuthHelper.authenticate(
+                                    activity = activity,
+                                    title = "System Face Biometric",
+                                    subtitle = "Verify using device OS face unlock",
+                                    modality = BiometricModality.FACE,
+                                    allowDeviceCredential = false,
+                                    onSuccess = { advanceOrFinish() },
+                                    onFallbackPin = { showPinFallback = true },
+                                    onError = { errorText = it }
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Use OS Face Biometric Instead", color = targetAccent)
                         }
                     }
 
@@ -443,7 +481,7 @@ fun AuthGateScreen(
                             label = {
                                 Text(
                                     if (currentStep == AuthStepType.PIN_VERIFY) "Owner Security PIN / Password"
-                                    else "Configured Fallback PIN / Password"
+                                    else "Owner PIN (Unlock or Authorize Enrollment)"
                                 )
                             },
                             singleLine = true,

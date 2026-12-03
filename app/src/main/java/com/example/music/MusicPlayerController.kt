@@ -1,19 +1,27 @@
 package com.example.music
 
+import android.Manifest
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.example.R
 import com.example.data.local.LocalTrackEntity
 import com.example.data.local.MusicDao
 import com.example.data.local.PlaylistEntity
@@ -39,6 +47,7 @@ data class MusicPlaybackState(
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val playbackSpeed: Float = 1.0f,
     val volumeFraction: Float = 0.7f
 )
 
@@ -54,62 +63,201 @@ class MusicPlayerController(
     )
     val playbackState: StateFlow<MusicPlaybackState> = _playbackState.asStateFlow()
 
+    private val _audioPermissionGranted = MutableStateFlow(hasAudioPermission())
+    val audioPermissionGranted: StateFlow<Boolean> = _audioPermissionGranted.asStateFlow()
+
+    private val _isScanningLibrary = MutableStateFlow(false)
+    val isScanningLibrary: StateFlow<Boolean> = _isScanningLibrary.asStateFlow()
+
     val tracksFlow: Flow<List<LocalTrackEntity>> = musicDao.observeTracks()
     val playlistsFlow: Flow<List<PlaylistEntity>> = musicDao.observePlaylists()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
+    private var syncDebounceJob: Job? = null
     private var currentQueue: List<LocalTrackEntity> = emptyList()
+    private var mediaStoreObserver: ContentObserver? = null
 
-    suspend fun ensureSeededTracks() = withContext(Dispatchers.IO) {
-        val existing = musicDao.getTracksOnce()
-        if (existing.isEmpty()) {
-            val pkg = context.packageName
-            val defaults = listOf(
-                LocalTrackEntity(
-                    title = "Royal Nocturne",
-                    artist = "SHERU Chamber Ensemble",
-                    album = "Crown Sessions",
-                    category = "Ambient",
-                    uriString = "android.resource://$pkg/${R.raw.track_royal_nocturne}",
-                    durationMs = 12_600L,
-                    artworkKey = "royal_nocturne",
-                    isFavorite = true,
-                    isBundled = true
-                ),
-                LocalTrackEntity(
-                    title = "Electric Horizon",
-                    artist = "Septis Acoustic Lab",
-                    album = "Midnight Frequency",
-                    category = "Synth",
-                    uriString = "android.resource://$pkg/${R.raw.track_electric_horizon}",
-                    durationMs = 9_200L,
-                    artworkKey = "electric_horizon",
-                    isBundled = true
-                ),
-                LocalTrackEntity(
-                    title = "Cyan Pulse",
-                    artist = "Septis Acoustic Lab",
-                    album = "Midnight Frequency",
-                    category = "Focus",
-                    uriString = "android.resource://$pkg/${R.raw.track_cyan_pulse}",
-                    durationMs = 10_400L,
-                    artworkKey = "electric_horizon",
-                    isBundled = true
-                ),
-                LocalTrackEntity(
-                    title = "Velvet Vault",
-                    artist = "SHERU Chamber Ensemble",
-                    album = "Crown Sessions",
-                    category = "Lo-Fi",
-                    uriString = "android.resource://$pkg/${R.raw.track_velvet_vault}",
-                    durationMs = 13_300L,
-                    artworkKey = "royal_nocturne",
-                    isBundled = true
-                )
+    fun requiredAudioPermission(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    fun hasAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            requiredAudioPermission()
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun refreshPermissionState(): Boolean {
+        val granted = hasAudioPermission()
+        _audioPermissionGranted.value = granted
+        return granted
+    }
+
+    fun startObservingMediaStore() {
+        if (mediaStoreObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                scheduleLibrarySync()
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                scheduleLibrarySync()
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
             )
-            musicDao.insertTracks(defaults)
+            mediaStoreObserver = observer
+        }
+    }
+
+    private fun scheduleLibrarySync() {
+        syncDebounceJob?.cancel()
+        syncDebounceJob = scope.launch {
+            delay(450L)
+            syncDeviceMediaStore()
+        }
+    }
+
+    /**
+     * Removes any legacy bundled demo tracks and scans real local audio files
+     * from internal storage & mounted SD cards via Android MediaStore.
+     */
+    suspend fun syncDeviceMediaStore(): Int = withContext(Dispatchers.IO) {
+        musicDao.deleteBundledTracks()
+
+        val granted = hasAudioPermission()
+        _audioPermissionGranted.value = granted
+        if (!granted) {
+            return@withContext 0
+        }
+
+        _isScanningLibrary.value = true
+        try {
+            val existingByUri = musicDao.getTracksOnce().associateBy { it.uriString }
+            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            } else {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            }
+
+            val projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.ALBUM_ID,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.IS_MUSIC,
+                MediaStore.Audio.Media.SIZE
+            )
+
+            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+            val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
+
+            val discovered = mutableListOf<LocalTrackEntity>()
+            val discoveredUris = mutableListOf<String>()
+
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                null,
+                sortOrder
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+                val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val durationMs = cursor.getLong(durationCol)
+                    val sizeBytes = cursor.getLong(sizeCol)
+                    if (sizeBytes <= 0L) continue
+
+                    val contentUri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        id
+                    ).toString()
+
+                    val rawTitle = cursor.getString(titleCol)?.takeIf { it.isNotBlank() }
+                        ?: cursor.getString(nameCol)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+                        ?: "Unknown Track"
+
+                    val rawArtist = cursor.getString(artistCol)
+                        ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                        ?: "Unknown Artist"
+
+                    val rawAlbum = cursor.getString(albumCol)
+                        ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                        ?: "Device Music"
+
+                    val albumId = cursor.getLong(albumIdCol)
+                    val artworkUri = if (albumId > 0L) {
+                        "content://media/external/audio/albumart/$albumId"
+                    } else {
+                        ""
+                    }
+
+                    val previous = existingByUri[contentUri]
+                    val entity = LocalTrackEntity(
+                        id = previous?.id ?: 0L,
+                        title = rawTitle,
+                        artist = rawArtist,
+                        album = rawAlbum,
+                        category = "Device Audio",
+                        uriString = contentUri,
+                        durationMs = durationMs.coerceAtLeast(0L),
+                        artworkKey = artworkUri,
+                        isFavorite = previous?.isFavorite ?: false,
+                        lastPlayedAt = previous?.lastPlayedAt ?: 0L,
+                        playCount = previous?.playCount ?: 0,
+                        isBundled = false
+                    )
+                    discovered.add(entity)
+                    discoveredUris.add(contentUri)
+                }
+            }
+
+            if (discoveredUris.isEmpty()) {
+                musicDao.deleteAllMediaStoreTracks()
+            } else {
+                // Keep chunk size safe for SQLite host parameter limits
+                if (discoveredUris.size < 900) {
+                    musicDao.deleteRemovedMediaStoreTracks(discoveredUris)
+                } else {
+                    val validSet = discoveredUris.toHashSet()
+                    musicDao.getTracksOnce()
+                        .filter { it.category != "Imported" && it.uriString !in validSet }
+                        .forEach { musicDao.deleteTrack(it.id) }
+                }
+                musicDao.insertTracks(discovered)
+            }
+
+            withContext(Dispatchers.Main.immediate) {
+                startObservingMediaStore()
+            }
+            discovered.size
+        } finally {
+            _isScanningLibrary.value = false
         }
     }
 
@@ -123,6 +271,7 @@ class MusicPlayerController(
                 runCatching {
                     val controller = future.get()
                     mediaController = controller
+                    controller.setPlaybackSpeed(_playbackState.value.playbackSpeed)
                     attachPlayerListeners(controller)
                     syncFromPlayer(controller)
                 }
@@ -155,6 +304,10 @@ class MusicPlayerController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 syncFromPlayer(player)
             }
+
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                _playbackState.update { it.copy(playbackSpeed = playbackParameters.speed) }
+            }
         })
     }
 
@@ -169,6 +322,7 @@ class MusicPlayerController(
                 durationMs = player.duration.takeIf { d -> d > 0 } ?: (matched?.durationMs ?: 0L),
                 shuffleEnabled = player.shuffleModeEnabled,
                 repeatMode = player.repeatMode,
+                playbackSpeed = player.playbackParameters.speed,
                 volumeFraction = readSystemVolumeFraction()
             )
         }
@@ -193,16 +347,16 @@ class MusicPlayerController(
 
     fun playTrack(track: LocalTrackEntity, queue: List<LocalTrackEntity>) {
         connectController()
-        currentQueue = queue
+        currentQueue = if (queue.isNotEmpty()) queue else listOf(track)
         scope.launch {
-            // Wait briefly if controller is still connecting
             var attempts = 0
-            while (mediaController == null && attempts < 20) {
+            while (mediaController == null && attempts < 25) {
                 delay(50)
                 attempts++
             }
             val player = mediaController ?: return@launch
-            val items = queue.map { t ->
+            val items = currentQueue.map { t ->
+                val artUri = t.artworkKey.takeIf { it.startsWith("content://") }?.let { Uri.parse(it) }
                 MediaItem.Builder()
                     .setMediaId(t.id.toString())
                     .setUri(Uri.parse(t.uriString))
@@ -211,12 +365,14 @@ class MusicPlayerController(
                             .setTitle(t.title)
                             .setArtist(t.artist)
                             .setAlbumTitle(t.album)
+                            .apply { if (artUri != null) setArtworkUri(artUri) }
                             .build()
                     )
                     .build()
             }
-            val startIndex = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+            val startIndex = currentQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
             player.setMediaItems(items, startIndex, 0L)
+            player.setPlaybackSpeed(_playbackState.value.playbackSpeed)
             player.prepare()
             player.play()
 
@@ -260,19 +416,26 @@ class MusicPlayerController(
 
     fun seekTo(ms: Long) {
         mediaController?.seekTo(ms.coerceAtLeast(0L))
-        _playbackState.update { it.copy(positionMs = ms) }
+        _playbackState.update { it.copy(positionMs = ms.coerceAtLeast(0L)) }
     }
 
     fun skipNext() {
-        mediaController?.seekToNextMediaItem()
+        val player = mediaController ?: return
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+        } else if (currentQueue.isNotEmpty()) {
+            playTrack(currentQueue.first(), currentQueue)
+        }
     }
 
     fun skipPrevious() {
         val player = mediaController ?: return
         if (player.currentPosition > 3000L) {
             player.seekTo(0L)
-        } else {
+        } else if (player.hasPreviousMediaItem()) {
             player.seekToPreviousMediaItem()
+        } else if (currentQueue.isNotEmpty()) {
+            playTrack(currentQueue.last(), currentQueue)
         }
     }
 
@@ -293,6 +456,12 @@ class MusicPlayerController(
         _playbackState.update { it.copy(repeatMode = next) }
     }
 
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        mediaController?.setPlaybackSpeed(clamped)
+        _playbackState.update { it.copy(playbackSpeed = clamped) }
+    }
+
     fun setSystemVolume(fraction: Float) {
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val target = (fraction.coerceIn(0f, 1f) * max).toInt()
@@ -308,7 +477,10 @@ class MusicPlayerController(
 
     suspend fun importLocalAudioUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         var imported = 0
+        val existingByUri = musicDao.getTracksOnce().associateBy { it.uriString }
         uris.forEach { uri ->
+            val uriStr = uri.toString()
+            if (existingByUri.containsKey(uriStr)) return@forEach
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
@@ -318,7 +490,7 @@ class MusicPlayerController(
             val displayName = resolveDisplayName(uri) ?: "Local Audio"
             val retriever = MediaMetadataRetriever()
             var title = displayName.substringBeforeLast('.')
-            var artist = "Local Artist"
+            var artist = "Unknown Artist"
             var album = "Device Audio"
             var durationMs = 0L
             runCatching {
@@ -336,9 +508,9 @@ class MusicPlayerController(
                     artist = artist,
                     album = album,
                     category = "Imported",
-                    uriString = uri.toString(),
+                    uriString = uriStr,
                     durationMs = durationMs,
-                    artworkKey = if (imported % 2 == 0) "royal_nocturne" else "electric_horizon",
+                    artworkKey = "",
                     isBundled = false
                 )
             )
@@ -374,7 +546,12 @@ class MusicPlayerController(
     }
 
     fun release() {
+        syncDebounceJob?.cancel()
         progressJob?.cancel()
+        mediaStoreObserver?.let { obs ->
+            runCatching { context.contentResolver.unregisterContentObserver(obs) }
+            mediaStoreObserver = null
+        }
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null

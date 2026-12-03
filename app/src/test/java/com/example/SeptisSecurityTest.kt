@@ -4,10 +4,14 @@ import com.example.data.local.SeptisSettings
 import com.example.security.AppSecurityController
 import com.example.security.AuthTarget
 import com.example.security.CryptoManager
+import com.example.security.FaceMatchStatus
+import com.example.security.FaceProfileManager
 import com.example.util.LauncherIconPreset
 import com.example.vpn.WireGuardConfigHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -124,6 +128,36 @@ class SeptisSecurityTest {
 
         val badConf = WireGuardConfigHelper.parseAndValidate("[Interface]\nAddress = 10.0.0.1/32")
         assertTrue(badConf.isFailure)
+    }
+
+    @Test
+    fun `face profile descriptor encodes decodes matches owner and rejects mismatch or frozen frames`() {
+        val owner = listOf(0.02f, 0.62f, 0.78f, 0.45f, 0.84f, 0.85f, 1.18f, 1.19f, 0.44f, 0.82f)
+        val encoded = FaceProfileManager.encodeDescriptor(owner)
+        val decoded = FaceProfileManager.decodeDescriptor(encoded)
+        assertNotNull(decoded)
+        assertEquals(10, decoded!!.size)
+        assertNull(FaceProfileManager.decodeDescriptor("invalid"))
+
+        val unEnrolled = FaceProfileManager.evaluateAgainstEnrolled(null, listOf(owner))
+        assertEquals(FaceMatchStatus.NOT_ENROLLED, unEnrolled.status)
+
+        val liveOwnerFrames = listOf(
+            owner,
+            owner.mapIndexed { idx, v -> if (idx == 1) v + 0.01f else v },
+            owner.mapIndexed { idx, v -> if (idx == 2) v - 0.008f else v }
+        )
+        assertTrue(FaceProfileManager.hasNaturalMicroVariation(liveOwnerFrames))
+        assertFalse(FaceProfileManager.hasNaturalMicroVariation(listOf(owner, owner, owner)))
+
+        val matched = FaceProfileManager.evaluateAgainstEnrolled(decoded, liveOwnerFrames)
+        assertEquals(FaceMatchStatus.MATCHED, matched.status)
+        assertTrue(matched.similarity >= FaceProfileManager.MATCH_THRESHOLD)
+
+        val intruder = listOf(0.42f, 1.15f, 1.32f, 0.90f, 1.40f, 0.55f, 1.80f, 0.72f, 0.25f, 1.35f)
+        val rejected = FaceProfileManager.evaluateAgainstEnrolled(decoded, listOf(intruder))
+        assertEquals(FaceMatchStatus.MISMATCH, rejected.status)
+        assertTrue(rejected.similarity < FaceProfileManager.MATCH_THRESHOLD)
     }
 
     @Test

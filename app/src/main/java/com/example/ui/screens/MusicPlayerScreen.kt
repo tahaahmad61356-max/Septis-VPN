@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -39,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -47,16 +53,21 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Search
@@ -64,14 +75,22 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SurroundSound
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,15 +98,19 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -106,23 +129,29 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.LocalTrackEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.SecretTriggerMode
 import com.example.data.local.SeptisSettings
+import com.example.data.local.SeptisSettingsStore
 import com.example.data.local.ThemeMode
 import com.example.music.MusicPlaybackState
 import com.example.music.MusicPlayerController
 import com.example.ui.theme.CinzelFontFamily
+import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.MusicBackground
 import com.example.ui.theme.MusicGlow
 import com.example.ui.theme.MusicPrimary
@@ -140,10 +169,14 @@ private enum class MusicTab {
 @Composable
 fun MusicPlayerScreen(
     settings: SeptisSettings,
+    settingsStore: SeptisSettingsStore,
     tracks: List<LocalTrackEntity>,
     playlists: List<PlaylistEntity>,
     playbackState: MusicPlaybackState,
+    audioPermissionGranted: Boolean,
+    isScanningLibrary: Boolean,
     musicController: MusicPlayerController,
+    onRefreshLocalMusic: () -> Unit,
     onImportAudioUris: (List<Uri>) -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onLauncherIconPresetChanged: (String) -> Unit,
@@ -156,9 +189,24 @@ fun MusicPlayerScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showNowPlayingSheet by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
-    var showMusicSettingsDialog by remember { mutableStateOf(false) }
+    var showMusicSettingsScreen by remember { mutableStateOf(false) }
     var selectedPlaylistFilter by remember { mutableStateOf<PlaylistEntity?>(null) }
-    var eqPreset by remember { mutableStateOf("Neon Bass") }
+    var requestedAudioPermissionOnce by remember { mutableStateOf(false) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        onRefreshLocalMusic()
+    }
+
+    LaunchedEffect(Unit) {
+        if (!audioPermissionGranted && !requestedAudioPermissionOnce) {
+            requestedAudioPermissionOnce = true
+            audioPermissionLauncher.launch(musicController.requiredAudioPermission())
+        } else if (audioPermissionGranted) {
+            onRefreshLocalMusic()
+        }
+    }
 
     // Secret multi-tap counter
     var tapCount by remember { mutableIntStateOf(0) }
@@ -182,7 +230,7 @@ fun MusicPlayerScreen(
         if (uris.isNotEmpty()) onImportAudioUris(uris)
     }
 
-    val categories = listOf("All", "Recent", "Ambient", "Synth", "Focus", "Lo-Fi", "Imported", "Playlists")
+    val categories = listOf("All", "Recent", "Device Audio", "Imported", "Playlists")
 
     val filteredTracks = remember(tracks, activeTab, selectedCategory, searchQuery, selectedPlaylistFilter) {
         val base = when {
@@ -214,6 +262,24 @@ fun MusicPlayerScreen(
         label = "eqPulse"
     )
 
+    if (showMusicSettingsScreen) {
+        BackHandler { showMusicSettingsScreen = false }
+        MusicSettingsFullScreen(
+            settings = settings,
+            settingsStore = settingsStore,
+            musicController = musicController,
+            onRefreshLocalMusic = onRefreshLocalMusic,
+            onThemeChange = onThemeChange,
+            onLauncherIconPresetChanged = onLauncherIconPresetChanged,
+            onSecretTriggerActivated = {
+                showMusicSettingsScreen = false
+                onSecretTriggerActivated()
+            },
+            onBack = { showMusicSettingsScreen = false }
+        )
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -227,7 +293,6 @@ fun MusicPlayerScreen(
                 )
             )
     ) {
-        // Subtle glowing purple neon wave ambiance behind content
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -258,7 +323,7 @@ fun MusicPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -266,6 +331,7 @@ fun MusicPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
                             .combinedClickable(
                                 onClick = { handleHeaderTap() },
@@ -282,48 +348,70 @@ fun MusicPlayerScreen(
                             painter = painterResource(id = R.drawable.logo_music_player),
                             contentDescription = "SEPTIS Music Logo",
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.5.dp, MusicGlow.copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.5.dp, MusicGlow.copy(alpha = 0.85f), RoundedCornerShape(10.dp)),
                             contentScale = ContentScale.Crop
                         )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "SEPTIS MUSIC",
-                                style = MaterialTheme.typography.titleLarge.copy(
+                                style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = CinzelFontFamily,
                                     fontWeight = FontWeight.Bold
                                 ),
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Feel the Music",
+                                text = "Device Audio Library",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MusicGlow
+                                color = MusicGlow,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(
                             onClick = {
                                 activeTab = if (activeTab == MusicTab.SEARCH) MusicTab.HOME else MusicTab.SEARCH
                             },
-                            modifier = Modifier.testTag("music_search_toggle")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("music_search_toggle")
                         ) {
                             Icon(Icons.Default.Search, contentDescription = "Search music", tint = Color.White)
                         }
                         IconButton(
                             onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                            modifier = Modifier.testTag("music_import_button")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("music_import_button")
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "Import local audio files", tint = MusicGlow)
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Pick local audio file", tint = MusicGlow)
                         }
-                        IconButton(
-                            onClick = { showMusicSettingsDialog = true },
-                            modifier = Modifier.testTag("music_settings_button")
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MusicPrimary.copy(alpha = 0.28f))
+                                .border(1.dp, MusicGlow.copy(alpha = 0.75f), CircleShape)
+                                .clickable { showMusicSettingsScreen = true }
+                                .testTag("music_settings_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Settings, contentDescription = "Player settings", tint = Color.White)
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Music Settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
                     }
                 }
@@ -402,7 +490,7 @@ fun MusicPlayerScreen(
                     }
                 }
 
-                // Centered Neon Player Hero (shown on Home tab, matching mockup)
+                // Featured Player Hero on Home tab
                 if (activeTab == MusicTab.HOME) {
                     item {
                         val heroTrack = playbackState.currentTrack ?: tracks.firstOrNull()
@@ -412,13 +500,12 @@ fun MusicPlayerScreen(
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            // Artwork flanked by animated purple-magenta equalizer bars
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
-                                val eqBoost = when (eqPreset) {
+                                val eqBoost = when (settings.musicEqPreset) {
                                     "Neon Bass" -> 1.18f
                                     "Synth Glow" -> 1.1f
                                     "Vocal Clarity" -> 0.92f
@@ -436,7 +523,7 @@ fun MusicPlayerScreen(
                                 Box(
                                     modifier = Modifier
                                         .padding(horizontal = 10.dp)
-                                        .size(168.dp)
+                                        .size(164.dp)
                                         .shadow(18.dp, RoundedCornerShape(24.dp), ambientColor = MusicGlow, spotColor = MusicGlow)
                                         .clip(RoundedCornerShape(24.dp))
                                         .border(
@@ -454,11 +541,11 @@ fun MusicPlayerScreen(
                                             }
                                         }
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = artworkForKey(heroTrack?.artworkKey ?: "royal_nocturne")),
-                                        contentDescription = "Featured album cover",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
+                                    LocalTrackArtwork(
+                                        artworkUri = heroTrack?.artworkKey.orEmpty(),
+                                        contentDescription = heroTrack?.title ?: "Album artwork",
+                                        iconSize = 56.dp,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                                 NeonEqualizerBars(
@@ -473,14 +560,15 @@ fun MusicPlayerScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = heroTrack?.title ?: "Local Music Library",
+                                text = heroTrack?.title ?: "No Local Track Playing",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = heroTrack?.let { "${it.artist} • SEPTIS Music" } ?: "SEPTIS Music",
+                                text = heroTrack?.let { "${it.artist} • ${it.album}" }
+                                    ?: "Phone local audio tracks will appear below",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.78f),
                                 maxLines = 1,
@@ -491,12 +579,15 @@ fun MusicPlayerScreen(
                             val dur = playbackState.durationMs.coerceAtLeast(heroTrack?.durationMs ?: 1L).coerceAtLeast(1L)
                             val pos = playbackState.positionMs.coerceIn(0L, dur)
                             Slider(
-                                value = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                value = if (heroTrack == null) 0f else (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                enabled = heroTrack != null,
                                 onValueChange = { frac ->
-                                    if (playbackState.currentTrack == null && heroTrack != null) {
-                                        musicController.playTrack(heroTrack, tracks)
+                                    if (heroTrack != null) {
+                                        if (playbackState.currentTrack == null) {
+                                            musicController.playTrack(heroTrack, tracks)
+                                        }
+                                        musicController.seekTo((frac * dur).toLong())
                                     }
-                                    musicController.seekTo((frac * dur).toLong())
                                 },
                                 colors = SliderDefaults.colors(
                                     thumbColor = MusicGlow,
@@ -510,17 +601,19 @@ fun MusicPlayerScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(formatDuration(pos), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
-                                Text(formatDuration(dur), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
+                                Text(formatDuration(if (heroTrack == null) 0L else dur), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
-                            // Neon Circular Transport Controls
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = { musicController.toggleShuffle() }) {
+                                IconButton(
+                                    onClick = { musicController.toggleShuffle() },
+                                    enabled = tracks.isNotEmpty()
+                                ) {
                                     Icon(
                                         Icons.Default.Shuffle,
                                         contentDescription = "Shuffle",
@@ -529,6 +622,7 @@ fun MusicPlayerScreen(
                                 }
                                 IconButton(
                                     onClick = { musicController.skipPrevious() },
+                                    enabled = tracks.isNotEmpty(),
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous track", tint = Color.White, modifier = Modifier.size(32.dp))
@@ -540,7 +634,7 @@ fun MusicPlayerScreen(
                                         .clip(CircleShape)
                                         .background(Brush.radialGradient(listOf(MusicPrimary, Color(0xFF42006E))))
                                         .border(2.5.dp, MusicGlow, CircleShape)
-                                        .clickable {
+                                        .clickable(enabled = tracks.isNotEmpty()) {
                                             if (playbackState.currentTrack != null) {
                                                 musicController.togglePlayPause()
                                             } else if (heroTrack != null) {
@@ -559,11 +653,15 @@ fun MusicPlayerScreen(
                                 }
                                 IconButton(
                                     onClick = { musicController.skipNext() },
+                                    enabled = tracks.isNotEmpty(),
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Default.SkipNext, contentDescription = "Next track", tint = Color.White, modifier = Modifier.size(32.dp))
                                 }
-                                IconButton(onClick = { musicController.cycleRepeatMode() }) {
+                                IconButton(
+                                    onClick = { musicController.cycleRepeatMode() },
+                                    enabled = tracks.isNotEmpty()
+                                ) {
                                     Icon(
                                         if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                         contentDescription = "Repeat mode",
@@ -574,7 +672,6 @@ fun MusicPlayerScreen(
                         }
                     }
 
-                    // Quick Playlists Section Header (like "Playlists | See All >")
                     item {
                         Row(
                             modifier = Modifier
@@ -620,14 +717,15 @@ fun MusicPlayerScreen(
                                     Text("Favorite Songs", style = MaterialTheme.typography.titleMedium, color = Color.White)
                                     Text("$favCount Songs", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f))
                                 }
-                                TextButton(onClick = { showNowPlayingSheet = true }) {
-                                    Text("Player", color = MusicGlow)
+                                if (playbackState.currentTrack != null) {
+                                    TextButton(onClick = { showNowPlayingSheet = true }) {
+                                        Text("Player", color = MusicGlow)
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
-                    // Compact Mini-Player Card on Search/Library/Favorites tabs
                     val current = playbackState.currentTrack
                     if (current != null) {
                         item {
@@ -645,13 +743,13 @@ fun MusicPlayerScreen(
                                     modifier = Modifier.padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = artworkForKey(current.artworkKey)),
+                                    LocalTrackArtwork(
+                                        artworkUri = current.artworkKey,
                                         contentDescription = current.title,
+                                        iconSize = 22.dp,
                                         modifier = Modifier
                                             .size(44.dp)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                        contentScale = ContentScale.Crop
+                                            .clip(RoundedCornerShape(10.dp))
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -701,7 +799,6 @@ fun MusicPlayerScreen(
                     }
                 }
 
-                // Playlists list or Tracks list
                 if (selectedCategory == "Playlists" && selectedPlaylistFilter == null && activeTab != MusicTab.FAVORITES) {
                     item {
                         Row(
@@ -737,9 +834,10 @@ fun MusicPlayerScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text("No playlists yet", style = MaterialTheme.typography.titleMedium, color = Color.White)
                                     Text(
-                                        "Create a playlist or add tracks from your library.",
+                                        "Create a playlist or add tracks from your device library.",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.7f)
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }
@@ -788,26 +886,114 @@ fun MusicPlayerScreen(
                                 else -> "$selectedCategory Tracks (${filteredTracks.size})"
                             }
                             Text(listLabel, style = MaterialTheme.typography.titleMedium, color = Color.White)
-                            if (selectedPlaylistFilter != null) {
-                                TextButton(onClick = { selectedPlaylistFilter = null }) {
-                                    Text("Back to Playlists", color = MusicGlow)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isScanningLibrary) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = MusicGlow,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                } else {
+                                    IconButton(onClick = onRefreshLocalMusic) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Rescan local music", tint = MusicGlow)
+                                    }
+                                }
+                                if (selectedPlaylistFilter != null) {
+                                    TextButton(onClick = { selectedPlaylistFilter = null }) {
+                                        Text("Back", color = MusicGlow)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    if (filteredTracks.isEmpty()) {
+                    if (!audioPermissionGranted && tracks.isEmpty()) {
                         item {
-                            Box(
+                            Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(32.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .border(1.dp, MusicGlow.copy(alpha = 0.45f), RoundedCornerShape(18.dp)),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF17042E).copy(alpha = 0.9f)),
+                                shape = RoundedCornerShape(18.dp)
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(40.dp), tint = MusicGlow)
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text("No tracks in this view", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = MusicGlow, modifier = Modifier.size(44.dp))
+                                    Text(
+                                        "Audio Permission Required",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        "Allow access to your device audio files to load songs stored on your phone and SD card.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Button(
+                                        onClick = { audioPermissionLauncher.launch(musicController.requiredAudioPermission()) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MusicPrimary, contentColor = Color.White),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("music_grant_audio_permission")
+                                    ) {
+                                        Text("Allow Audio Access", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (filteredTracks.isEmpty()) {
+                        item {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .border(1.dp, MusicPrimary.copy(alpha = 0.35f), RoundedCornerShape(18.dp)),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF17042E).copy(alpha = 0.85f)),
+                                shape = RoundedCornerShape(18.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(44.dp), tint = MusicGlow)
+                                    Text(
+                                        text = if (activeTab == MusicTab.FAVORITES) "No favorite songs yet" else "No Local Music Found",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = if (activeTab == MusicTab.FAVORITES) {
+                                            "Tap the heart icon on any track to add it here."
+                                        } else {
+                                            "No audio files were found on your device storage. Add MP3/AAC/FLAC/WAV files or select audio manually."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    if (activeTab != MusicTab.FAVORITES) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = onRefreshLocalMusic) {
+                                                Text("Rescan", color = MusicGlow)
+                                            }
+                                            Button(
+                                                onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = MusicPrimary, contentColor = Color.White)
+                                            ) {
+                                                Text("Browse Files")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -836,13 +1022,13 @@ fun MusicPlayerScreen(
                                     modifier = Modifier.padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = artworkForKey(track.artworkKey)),
+                                    LocalTrackArtwork(
+                                        artworkUri = track.artworkKey,
                                         contentDescription = track.title,
+                                        iconSize = 24.dp,
                                         modifier = Modifier
                                             .size(50.dp)
-                                            .clip(RoundedCornerShape(12.dp)),
-                                        contentScale = ContentScale.Crop
+                                            .clip(RoundedCornerShape(12.dp))
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -854,8 +1040,8 @@ fun MusicPlayerScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${track.artist} • ${formatDuration(track.durationMs)}",
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            text = "${track.artist} • ${track.album} • ${formatDuration(track.durationMs)}",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = Color.White.copy(alpha = 0.7f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -947,14 +1133,14 @@ fun MusicPlayerScreen(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
-                Image(
-                    painter = painterResource(id = artworkForKey(current.artworkKey)),
+                LocalTrackArtwork(
+                    artworkUri = current.artworkKey,
                     contentDescription = current.title,
+                    iconSize = 84.dp,
                     modifier = Modifier
                         .size(230.dp)
                         .clip(RoundedCornerShape(28.dp))
-                        .border(2.dp, MusicGlow.copy(alpha = 0.8f), RoundedCornerShape(28.dp)),
-                    contentScale = ContentScale.Crop
+                        .border(2.dp, MusicGlow.copy(alpha = 0.8f), RoundedCornerShape(28.dp))
                 )
                 Spacer(modifier = Modifier.height(18.dp))
                 Text(current.title, style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1069,25 +1255,448 @@ fun MusicPlayerScreen(
             }
         )
     }
+}
 
-    if (showMusicSettingsDialog) {
-        var settingsTapCount by remember { mutableIntStateOf(0) }
-        var settingsLastTap by remember { mutableLongStateOf(0L) }
-        var settingsCodeDraft by remember { mutableStateOf("") }
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MusicSettingsFullScreen(
+    settings: SeptisSettings,
+    settingsStore: SeptisSettingsStore,
+    musicController: MusicPlayerController,
+    onRefreshLocalMusic: () -> Unit,
+    onThemeChange: (ThemeMode) -> Unit,
+    onLauncherIconPresetChanged: (String) -> Unit,
+    onSecretTriggerActivated: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showMenu by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var showCrossfadeDialog by remember { mutableStateOf(false) }
+    var showEqDialog by remember { mutableStateOf(false) }
+    var showVirtualizerDialog by remember { mutableStateOf(false) }
+    var showReverbDialog by remember { mutableStateOf(false) }
+    var showAppearanceIconDialog by remember { mutableStateOf(false) }
+
+    var settingsTapCount by remember { mutableIntStateOf(0) }
+    var settingsLastTap by remember { mutableLongStateOf(0L) }
+    var settingsCodeDraft by remember { mutableStateOf("") }
+
+    val outputDeviceLabel = remember { detectActiveAudioOutputLabel(context) }
+
+    fun saveMusicPrefs(
+        audioQuality: String = settings.musicAudioQuality,
+        playbackSpeed: Float = settings.musicPlaybackSpeed,
+        gaplessPlayback: Boolean = settings.musicGaplessPlayback,
+        crossfadeSec: Int = settings.musicCrossfadeSec,
+        rememberPosition: Boolean = settings.musicRememberPosition,
+        autoPlay: Boolean = settings.musicAutoPlay,
+        volumeNormalization: Boolean = settings.musicVolumeNormalization,
+        eqPreset: String = settings.musicEqPreset,
+        bassBoost: Boolean = settings.musicBassBoost,
+        virtualizer: String = settings.musicVirtualizer,
+        reverb: String = settings.musicReverb
+    ) {
+        scope.launch {
+            settingsStore.setMusicPreferences(
+                audioQuality = audioQuality,
+                playbackSpeed = playbackSpeed,
+                gaplessPlayback = gaplessPlayback,
+                crossfadeSec = crossfadeSec,
+                rememberPosition = rememberPosition,
+                autoPlay = autoPlay,
+                volumeNormalization = volumeNormalization,
+                eqPreset = eqPreset,
+                bassBoost = bassBoost,
+                virtualizer = virtualizer,
+                reverb = reverb
+            )
+        }
+    }
+
+    val neonBorderColor = Color(0xFF7A56FF)
+    val togglePurple = Color(0xFF9C42FF)
+    val cardBg = Color(0xFF0E0926).copy(alpha = 0.92f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF060516), Color(0xFF150836), Color(0xFF070514))
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Bar: < Music Settings [Bell] [More]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Music Player", tint = Color.White)
+                }
+                Text(
+                    text = "Music Settings",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        onRefreshLocalMusic()
+                        Toast.makeText(context, "Scanning device music library", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Notifications, contentDescription = "Refresh music library", tint = Color.White)
+                }
+                Box {
+                    IconButton(onClick = { showMenu = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More audio options", tint = Color.White)
+                    }
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("App Icon & Theme") },
+                            onClick = { showMenu = false; showAppearanceIconDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rescan Device Audio") },
+                            onClick = { showMenu = false; onRefreshLocalMusic() }
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Hero Banner Card: SEPTIS MUSIC • Feel the Music • Live the Beat
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF2B0F63), Color(0xFF14184E), Color(0xFF0A0D2B))
+                            )
+                        )
+                        .border(1.2.dp, neonBorderColor.copy(alpha = 0.75f), RoundedCornerShape(22.dp))
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(66.dp)
+                                .shadow(16.dp, CircleShape, ambientColor = MusicGlow, spotColor = MusicGlow)
+                                .clip(CircleShape)
+                                .background(Brush.radialGradient(listOf(Color(0xFF4F2BFF), Color(0xFF1E114F))))
+                                .border(2.dp, Brush.linearGradient(listOf(CyberCyan, MusicGlow)), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(34.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("SEPTIS", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold), color = Color.White)
+                                Text("MUSIC", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold), color = CyberCyan)
+                            }
+                            Text(
+                                "Feel the Music • Live the Beat",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            NeonEqualizerBars(
+                                phase = 1.1f,
+                                isPlaying = true,
+                                intensity = 0.9f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Card 1: Playback
+                NeonSettingsCard(
+                    title = "Playback",
+                    icon = Icons.Default.GraphicEq,
+                    accent = Color(0xFFB388FF),
+                    borderColor = neonBorderColor,
+                    backgroundColor = cardBg
+                ) {
+                    SettingsNavRow(
+                        icon = Icons.Default.Equalizer,
+                        iconTint = Color(0xFF5CE1FF),
+                        title = "Audio Quality",
+                        valueText = settings.musicAudioQuality,
+                        onClick = { showQualityDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsNavRow(
+                        icon = Icons.Default.Speed,
+                        iconTint = Color(0xFF5CE1FF),
+                        title = "Playback Speed",
+                        valueText = "${settings.musicPlaybackSpeed}x",
+                        onClick = { showSpeedDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsSwitchRow(
+                        icon = Icons.Default.PlayArrow,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Gapless Playback",
+                        checked = settings.musicGaplessPlayback,
+                        switchColor = togglePurple,
+                        onCheckedChange = { saveMusicPrefs(gaplessPlayback = it) }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsNavRow(
+                        icon = Icons.Default.Shuffle,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Crossfade",
+                        valueText = if (settings.musicCrossfadeSec == 0) "Off" else "${settings.musicCrossfadeSec} sec",
+                        onClick = { showCrossfadeDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsSwitchRow(
+                        icon = Icons.Default.FastForward,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Remember Last Position",
+                        checked = settings.musicRememberPosition,
+                        switchColor = togglePurple,
+                        onCheckedChange = { saveMusicPrefs(rememberPosition = it) }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsSwitchRow(
+                        icon = Icons.Default.PlayArrow,
+                        iconTint = Color(0xFF5CE1FF),
+                        title = "Auto Play",
+                        checked = settings.musicAutoPlay,
+                        switchColor = togglePurple,
+                        onCheckedChange = { saveMusicPrefs(autoPlay = it) }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsSwitchRow(
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Volume Normalization",
+                        checked = settings.musicVolumeNormalization,
+                        switchColor = togglePurple,
+                        onCheckedChange = { saveMusicPrefs(volumeNormalization = it) }
+                    )
+                }
+
+                // Card 2: Audio & Equalizer
+                NeonSettingsCard(
+                    title = "Audio & Equalizer",
+                    icon = Icons.Default.Headphones,
+                    accent = Color(0xFFB388FF),
+                    borderColor = neonBorderColor,
+                    backgroundColor = cardBg
+                ) {
+                    SettingsNavRow(
+                        icon = Icons.Default.Equalizer,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Equalizer",
+                        valueText = settings.musicEqPreset,
+                        onClick = { showEqDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsSwitchRow(
+                        icon = Icons.Default.GraphicEq,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Bass Boost",
+                        checked = settings.musicBassBoost,
+                        switchColor = togglePurple,
+                        onCheckedChange = { saveMusicPrefs(bassBoost = it) }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsNavRow(
+                        icon = Icons.Default.SurroundSound,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Virtualizer",
+                        valueText = settings.musicVirtualizer,
+                        onClick = { showVirtualizerDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsNavRow(
+                        icon = Icons.Default.Tune,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Reverb",
+                        valueText = settings.musicReverb,
+                        onClick = { showReverbDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsNavRow(
+                        icon = Icons.Default.Headphones,
+                        iconTint = Color(0xFFBA68FF),
+                        title = "Audio Effects & App Icon",
+                        valueText = "",
+                        onClick = { showAppearanceIconDialog = true }
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    SettingsNavRow(
+                        icon = Icons.Default.Speaker,
+                        iconTint = Color(0xFF5CE1FF),
+                        title = "Output Device",
+                        valueText = outputDeviceLabel,
+                        onClick = {
+                            Toast.makeText(context, "Active Output: $outputDeviceLabel", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+
+                if (settings.secretTriggerMode == SecretTriggerMode.SEARCH_SECRET_CODE) {
+                    OutlinedTextField(
+                        value = settingsCodeDraft,
+                        onValueChange = { code ->
+                            settingsCodeDraft = code
+                            if (code.trim() == settings.secretCode.trim()) {
+                                settingsCodeDraft = ""
+                                onSecretTriggerActivated()
+                            }
+                        },
+                        label = { Text("Audio Calibration Code") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("music_settings_hidden_code_input")
+                    )
+                }
+
+                // Concealed Vault Trigger inside Music Settings (zero Vault or VPN labels)
+                Surface(
+                    color = Color(0xFF150B38).copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, neonBorderColor.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .combinedClickable(
+                            onClick = {
+                                if (settings.secretTriggerMode == SecretTriggerMode.HEADER_TAP_SEQUENCE) {
+                                    val now = System.currentTimeMillis()
+                                    settingsTapCount = if (now - settingsLastTap < 1500L) settingsTapCount + 1 else 1
+                                    settingsLastTap = now
+                                    if (settingsTapCount >= settings.secretTapCount) {
+                                        settingsTapCount = 0
+                                        onSecretTriggerActivated()
+                                    }
+                                }
+                            },
+                            onLongClick = {
+                                if (settings.secretTriggerMode == SecretTriggerMode.LONG_PRESS_CREST) {
+                                    onSecretTriggerActivated()
+                                }
+                            }
+                        )
+                        .testTag("music_settings_hidden_entry")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("Audio Engine Diagnostics", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                        Text(
+                            "SEPTIS Music Engine • Media3 Local Audio Decoder",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.65f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQualityDialog) {
+        OptionPickerDialog(
+            title = "Audio Quality",
+            options = listOf("High Quality", "Lossless", "Balanced"),
+            selected = settings.musicAudioQuality,
+            onSelect = { saveMusicPrefs(audioQuality = it); showQualityDialog = false },
+            onDismiss = { showQualityDialog = false }
+        )
+    }
+    if (showSpeedDialog) {
+        val speeds = listOf("0.75x" to 0.75f, "1.0x" to 1.0f, "1.25x" to 1.25f, "1.5x" to 1.5f, "2.0x" to 2.0f)
+        OptionPickerDialog(
+            title = "Playback Speed",
+            options = speeds.map { it.first },
+            selected = "${settings.musicPlaybackSpeed}x",
+            onSelect = { label ->
+                val sp = speeds.firstOrNull { it.first == label }?.second ?: 1.0f
+                musicController.setPlaybackSpeed(sp)
+                saveMusicPrefs(playbackSpeed = sp)
+                showSpeedDialog = false
+            },
+            onDismiss = { showSpeedDialog = false }
+        )
+    }
+    if (showCrossfadeDialog) {
+        val opts = listOf("Off" to 0, "3 sec" to 3, "5 sec" to 5, "8 sec" to 8)
+        OptionPickerDialog(
+            title = "Crossfade",
+            options = opts.map { it.first },
+            selected = if (settings.musicCrossfadeSec == 0) "Off" else "${settings.musicCrossfadeSec} sec",
+            onSelect = { label ->
+                val sec = opts.firstOrNull { it.first == label }?.second ?: 5
+                saveMusicPrefs(crossfadeSec = sec)
+                showCrossfadeDialog = false
+            },
+            onDismiss = { showCrossfadeDialog = false }
+        )
+    }
+    if (showEqDialog) {
+        OptionPickerDialog(
+            title = "Equalizer Profile",
+            options = listOf("Flat", "Neon Bass", "Vocal Clarity", "Synth Glow", "Night"),
+            selected = settings.musicEqPreset,
+            onSelect = { saveMusicPrefs(eqPreset = it); showEqDialog = false },
+            onDismiss = { showEqDialog = false }
+        )
+    }
+    if (showVirtualizerDialog) {
+        OptionPickerDialog(
+            title = "Virtualizer",
+            options = listOf("Off", "Wide Stereo", "Spatial 3D"),
+            selected = settings.musicVirtualizer,
+            onSelect = { saveMusicPrefs(virtualizer = it); showVirtualizerDialog = false },
+            onDismiss = { showVirtualizerDialog = false }
+        )
+    }
+    if (showReverbDialog) {
+        OptionPickerDialog(
+            title = "Reverb",
+            options = listOf("Off", "Studio", "Concert Hall"),
+            selected = settings.musicReverb,
+            onSelect = { saveMusicPrefs(reverb = it); showReverbDialog = false },
+            onDismiss = { showReverbDialog = false }
+        )
+    }
+    if (showAppearanceIconDialog) {
         val activePreset = remember(settings.launcherIconPreset, context) {
             runCatching { LauncherIconPreset.valueOf(settings.launcherIconPreset) }
                 .getOrElse { LauncherIconManager.getActivePreset(context) }
         }
-
         AlertDialog(
-            onDismissRequest = { showMusicSettingsDialog = false },
-            title = { Text("Audio Player Settings") },
+            onDismissRequest = { showAppearanceIconDialog = false },
+            title = { Text("Theme & App Icon Style") },
             text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Appearance Theme", style = MaterialTheme.typography.titleMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Appearance Theme", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThemeMode.entries.forEach { mode ->
                             FilterChip(
@@ -1097,147 +1706,265 @@ fun MusicPlayerScreen(
                             )
                         }
                     }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Default.Equalizer, contentDescription = null, tint = MusicGlow, modifier = Modifier.size(18.dp))
-                        Text("Equalizer & Visualizer Profile", style = MaterialTheme.typography.titleMedium)
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("Flat", "Neon Bass", "Vocal Clarity", "Synth Glow", "Night")) { presetName ->
-                            FilterChip(
-                                selected = eqPreset == presetName,
-                                onClick = { eqPreset = presetName },
-                                label = { Text(presetName) }
-                            )
-                        }
-                    }
-
-                    // Neutral / Music App Icon Customization (No Vault or VPN branding)
-                    Text("App Icon Style", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Choose a music-inspired launcher icon. Your playlists and data stay intact.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LauncherIconPreset.entries.forEach { preset ->
-                            val selected = activePreset == preset
-                            Surface(
-                                color = if (selected) MusicPrimary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        width = if (selected) 1.5.dp else 0.75.dp,
-                                        color = if (selected) MusicGlow else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable {
-                                        val ok = LauncherIconManager.applyIconPreset(context, preset)
-                                        if (ok) {
-                                            onLauncherIconPresetChanged(preset.name)
-                                            Toast.makeText(
-                                                context,
-                                                "Launcher icon updated to ${preset.displayName}. Your home screen may take a moment to refresh.",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            Toast.makeText(context, "Unable to switch launcher icon", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                    .testTag("icon_preset_${preset.name}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = preset.previewRes),
-                                        contentDescription = preset.displayName,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(preset.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            preset.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = "Active icon", tint = MusicGlow)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (settings.secretTriggerMode == SecretTriggerMode.SEARCH_SECRET_CODE) {
-                        OutlinedTextField(
-                            value = settingsCodeDraft,
-                            onValueChange = { code ->
-                                settingsCodeDraft = code
-                                if (code.trim() == settings.secretCode.trim()) {
-                                    settingsCodeDraft = ""
-                                    showMusicSettingsDialog = false
-                                    onSecretTriggerActivated()
-                                }
-                            },
-                            label = { Text("Audio Calibration Code") },
-                            singleLine = true,
+                    Text("Music App Icon Style", style = MaterialTheme.typography.titleSmall)
+                    LauncherIconPreset.entries.forEach { preset ->
+                        val selected = activePreset == preset
+                        Surface(
+                            color = if (selected) MusicPrimary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("music_settings_hidden_code_input")
-                        )
-                    }
-
-                    // Concealed entry inside Music Player Settings (zero Vault or VPN labels)
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {
-                                    if (settings.secretTriggerMode == SecretTriggerMode.HEADER_TAP_SEQUENCE) {
-                                        val now = System.currentTimeMillis()
-                                        settingsTapCount = if (now - settingsLastTap < 1500L) settingsTapCount + 1 else 1
-                                        settingsLastTap = now
-                                        if (settingsTapCount >= settings.secretTapCount) {
-                                            settingsTapCount = 0
-                                            showMusicSettingsDialog = false
-                                            onSecretTriggerActivated()
-                                        }
-                                    }
-                                },
-                                onLongClick = {
-                                    if (settings.secretTriggerMode == SecretTriggerMode.LONG_PRESS_CREST) {
-                                        showMusicSettingsDialog = false
-                                        onSecretTriggerActivated()
+                                .clickable {
+                                    if (LauncherIconManager.applyIconPreset(context, preset)) {
+                                        onLauncherIconPresetChanged(preset.name)
+                                        Toast.makeText(context, "Icon updated to ${preset.displayName}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                            )
-                            .testTag("music_settings_hidden_entry")
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text("Audio Engine Diagnostics", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                "SEPTIS Music Engine v1.0.4 • Local Media3 Decoder",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                                .testTag("icon_preset_${preset.name}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = preset.previewRes),
+                                    contentDescription = preset.displayName,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Text(preset.displayName, modifier = Modifier.weight(1f))
+                                if (selected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MusicGlow)
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showMusicSettingsDialog = false }) { Text("Done") }
+                TextButton(onClick = { showAppearanceIconDialog = false }) { Text("Done") }
             }
         )
+    }
+}
+
+@Composable
+private fun LocalTrackArtwork(
+    artworkUri: String,
+    contentDescription: String,
+    iconSize: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    if (artworkUri.startsWith("content://")) {
+        SubcomposeAsyncImage(
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(Uri.parse(artworkUri))
+                .crossfade(true)
+                .build(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+            error = {
+                FallbackArtworkBox(iconSize = iconSize, modifier = Modifier.fillMaxSize())
+            },
+            loading = {
+                FallbackArtworkBox(iconSize = iconSize, modifier = Modifier.fillMaxSize())
+            }
+        )
+    } else {
+        FallbackArtworkBox(iconSize = iconSize, modifier = modifier)
+    }
+}
+
+@Composable
+private fun FallbackArtworkBox(
+    iconSize: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.background(
+            Brush.linearGradient(listOf(Color(0xFF330C66), Color(0xFF15042E)))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.MusicNote,
+            contentDescription = null,
+            tint = MusicGlow,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+internal fun NeonSettingsCard(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    borderColor: Color,
+    backgroundColor: Color,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = backgroundColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.1.dp, borderColor.copy(alpha = 0.72f), RoundedCornerShape(18.dp))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(borderColor.copy(alpha = 0.10f))
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = accent
+                )
+            }
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsNavRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    valueText: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = Color.White,
+            modifier = Modifier.weight(1f)
+        )
+        if (valueText.isNotEmpty()) {
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.65f),
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+internal fun SettingsSwitchRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    checked: Boolean,
+    switchColor: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = Color.White,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = switchColor,
+                uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.18f),
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
+}
+
+@Composable
+internal fun OptionPickerDialog(
+    title: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                options.forEach { option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(option) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(option, style = MaterialTheme.typography.bodyLarge)
+                        if (option == selected) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = CyberCyan)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+private fun detectActiveAudioOutputLabel(context: Context): String {
+    val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val devices = runCatching { audioMgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
+    return when {
+        devices.any {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+        } -> "Bluetooth Audio"
+        devices.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        } -> "Wired Headset"
+        else -> "Speaker"
     }
 }
 
@@ -1272,11 +1999,6 @@ private fun NeonEqualizerBars(
             )
         }
     }
-}
-
-private fun artworkForKey(key: String): Int = when (key) {
-    "electric_horizon" -> R.drawable.img_album_electric_horizon_1796283533140
-    else -> R.drawable.img_album_royal_nocturne_1796283532311
 }
 
 fun formatDuration(ms: Long): String {
