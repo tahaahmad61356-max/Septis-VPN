@@ -281,7 +281,7 @@ class MainActivity : FragmentActivity() {
                                         speedState = speedTestState,
                                         speedHistory = speedHistory,
                                         connectionLogs = connectionLogs,
-                                        isVpnConnected = vpnState.status == com.example.vpn.VpnStatus.CONNECTED,
+                                        isVpnConnected = vpnState.status == com.example.vpn.VpnStatus.CONNECTED || vpnState.status == com.example.vpn.VpnStatus.NO_INTERNET,
                                         onRunSpeedTest = { viewModel.runSpeedTest() }
                                     )
 
@@ -298,6 +298,7 @@ class MainActivity : FragmentActivity() {
                                         },
                                         onSaveFaceTemplate = { template -> viewModel.saveFaceTemplate(template) },
                                         onUpdatePin = { newPin -> viewModel.updateOwnerPin(newPin) },
+                                        onSetExternalAction = { active -> viewModel.setExternalActionActive(active) },
                                         onBackToDashboard = { viewModel.selectPrivateTab(PrivateTab.VPN_DASHBOARD) }
                                     )
 

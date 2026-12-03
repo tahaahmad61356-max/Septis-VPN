@@ -36,10 +36,22 @@ enum class VpnStatus {
     DISCONNECTED,
     CONNECTING,
     CONNECTED,
+    NO_INTERNET,
+    SERVER_UNREACHABLE,
+    AUTH_FAILED,
     DISCONNECTING,
     RECONNECTING,
     ERROR
 }
+
+data class ConnectivityProbeResult(
+    val dnsWorking: Boolean,
+    val dnsLatencyMs: Long,
+    val internetWorking: Boolean,
+    val internetLatencyMs: Long,
+    val probeTarget: String,
+    val errorDetail: String? = null
+)
 
 data class VpnDiagnosticReport(
     val vpnPermissionGranted: Boolean,
@@ -49,6 +61,18 @@ data class VpnDiagnosticReport(
     val hasIpv4Route: Boolean,
     val hasIpv6Route: Boolean,
     val ipv6LeakWarning: String?,
+    val latestHandshakeEpochMillis: Long = 0L,
+    val latestHandshakeAgoSec: Long = -1L,
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val endpointReachable: Boolean = false,
+    val endpointLatencyMs: Int = -1,
+    val dnsResolutionWorking: Boolean = false,
+    val dnsResolutionLatencyMs: Long = -1L,
+    val internetConnectivityWorking: Boolean = false,
+    val internetProbeLatencyMs: Long = -1L,
+    val routingFirewallStatus: String = "Normal",
+    val diagnosticSummary: String = "",
     val checkedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -168,11 +192,28 @@ class SeptisVpnEngine(
             // Verify endpoint hostname can resolve before starting interface
             val hostPort = WireGuardConfigHelper.extractHostAndPort(parsedSummary.endpoint)
                 ?: throw IllegalArgumentException("Invalid WireGuard Endpoint format '${parsedSummary.endpoint}'. Expected host:port.")
-            withContext(Dispatchers.IO) {
-                runCatching { InetAddress.getByName(hostPort.first) }
-                    .getOrElse {
-                        throw IllegalStateException("Cannot resolve WireGuard server host '${hostPort.first}'. Check DNS or network connectivity.")
-                    }
+            val resolvedHost = withContext(Dispatchers.IO) {
+                runCatching { InetAddress.getByName(hostPort.first) }.getOrNull()
+            }
+            if (resolvedHost == null) {
+                val err = "Server Unreachable: Cannot resolve endpoint host '${hostPort.first}'. Check device internet or server domain."
+                db.serverDao().update(
+                    server.copy(
+                        failureCount = server.failureCount + 1,
+                        lastHealthStatus = "Host Unresolvable"
+                    )
+                )
+                _state.update {
+                    it.copy(
+                        status = VpnStatus.SERVER_UNREACHABLE,
+                        errorMessage = err
+                    )
+                }
+                logDiagnostic("ERROR", "VPN", err)
+                if (settings.notifySecurityAlerts) {
+                    SeptisNotificationHelper.postSecurityAlert(context, "Server Unreachable", err)
+                }
+                return
             }
 
             val measuredLatency = probeServerLatency(server.endpoint)
@@ -181,7 +222,7 @@ class SeptisVpnEngine(
                 override fun getName(): String = "septis_wg_${server.id}"
                 override fun onStateChange(newState: Tunnel.State) {
                     if (newState == Tunnel.State.DOWN && !userRequestedDisconnect &&
-                        _state.value.status == VpnStatus.CONNECTED
+                        (_state.value.status == VpnStatus.CONNECTED || _state.value.status == VpnStatus.NO_INTERNET)
                     ) {
                         handleUnexpectedDrop()
                     }
@@ -204,6 +245,7 @@ class SeptisVpnEngine(
             val handshakeWaitMs = (settings.connectionTimeoutSec.coerceIn(5, 12)) * 1000L
             val deadline = System.currentTimeMillis() + handshakeWaitMs
             var handshakeEstablished = false
+            var latestHandshakeMs = 0L
             var lastTxBytes = 0L
             var lastRxBytes = 0L
             while (System.currentTimeMillis() < deadline && !userRequestedDisconnect) {
@@ -213,20 +255,21 @@ class SeptisVpnEngine(
                 if (stats != null) {
                     var txSum = 0L
                     var rxSum = 0L
-                    var hasHandshake = false
+                    var peerHs = 0L
                     stats.peers().forEach { peerKey ->
                         val pStats = stats.peer(peerKey)
                         if (pStats != null) {
                             txSum += pStats.txBytes()
                             rxSum += pStats.rxBytes()
-                            if (pStats.latestHandshakeEpochMillis() > 0L) {
-                                hasHandshake = true
+                            if (pStats.latestHandshakeEpochMillis() > peerHs) {
+                                peerHs = pStats.latestHandshakeEpochMillis()
                             }
                         }
                     }
                     lastTxBytes = txSum
                     lastRxBytes = rxSum
-                    if (hasHandshake || rxSum > 0L) {
+                    latestHandshakeMs = peerHs
+                    if (peerHs > 0L || (rxSum > 0L && txSum > 0L)) {
                         handshakeEstablished = true
                         break
                     }
@@ -241,20 +284,61 @@ class SeptisVpnEngine(
                     }
                 }
                 candidateTunnel = null
-                throw IllegalStateException(
-                    "WireGuard peer handshake timed out with ${server.endpoint} " +
-                        "(sent ${lastTxBytes}B, received ${lastRxBytes}B). " +
-                        "Verify Server Endpoint, Peer PublicKey, Client PrivateKey, and UDP firewall."
+
+                val failStatus: VpnStatus
+                val failTitle: String
+                val failMsg: String
+                if (lastTxBytes > 0L && lastRxBytes == 0L) {
+                    failStatus = VpnStatus.AUTH_FAILED
+                    failTitle = "Authentication Failed"
+                    failMsg = "Authentication Failed: Handshake timed out with ${server.endpoint} (sent ${lastTxBytes}B, received 0B). Server rejected client key or UDP port ${hostPort.second} is filtered."
+                } else {
+                    failStatus = VpnStatus.SERVER_UNREACHABLE
+                    failTitle = "Server Unreachable"
+                    failMsg = "Server Unreachable: No UDP response from ${server.endpoint}. Verify server is online and port ${hostPort.second} is open."
+                }
+
+                db.serverDao().update(
+                    server.copy(
+                        failureCount = server.failureCount + 1,
+                        lastHealthStatus = failTitle
+                    )
                 )
+                _state.update {
+                    it.copy(
+                        status = failStatus,
+                        errorMessage = failMsg,
+                        rxBytes = lastRxBytes,
+                        txBytes = lastTxBytes
+                    )
+                }
+                logDiagnostic("ERROR", "VPN", failMsg)
+                if (settings.notifySecurityAlerts) {
+                    SeptisNotificationHelper.postSecurityAlert(context, failTitle, failMsg)
+                }
+                return
             }
 
             activeTunnel = tunnel
             val now = System.currentTimeMillis()
+
+            // Stabilize interface and perform genuine internet and DNS reachability test
+            delay(400L)
+            val probeResult = probeInternetAccess()
+            val isInternetLive = probeResult.internetWorking && probeResult.dnsWorking
+            val initialStatus = if (isInternetLive) VpnStatus.CONNECTED else VpnStatus.NO_INTERNET
+
+            val statusErrorMessage = if (!isInternetLive) {
+                "No Internet: Handshake verified with ${server.endpoint}, but internet traffic is blocked. " +
+                    (if (!probeResult.dnsWorking) "DNS resolution failed. " else "") +
+                    (probeResult.errorDetail ?: "Server may lack IP forwarding (sysctl net.ipv4.ip_forward=1) or NAT masquerade.")
+            } else null
+
             db.serverDao().update(
                 server.copy(
                     latencyMs = if (measuredLatency > 0) measuredLatency else server.latencyMs,
                     lastConnectedAt = now,
-                    lastHealthStatus = "Handshake Verified"
+                    lastHealthStatus = if (isInternetLive) "Handshake Verified • Internet Active" else "Handshake Verified • No Internet"
                 )
             )
             activeLogId = db.connectionLogDao().insert(
@@ -273,7 +357,7 @@ class SeptisVpnEngine(
 
             _state.update {
                 it.copy(
-                    status = VpnStatus.CONNECTED,
+                    status = initialStatus,
                     tunnelIpAddress = tunnelAddr,
                     localIpAddress = readActiveInterfaceIp(preferVpn = false) ?: it.localIpAddress,
                     connectedSinceMillis = now,
@@ -281,23 +365,40 @@ class SeptisVpnEngine(
                     rxBytes = lastRxBytes,
                     txBytes = lastTxBytes,
                     latencyMs = if (measuredLatency > 0) measuredLatency else it.latencyMs,
-                    errorMessage = null
+                    errorMessage = statusErrorMessage
                 )
             }
 
             if (settings.notifyVpnEvents) {
-                SeptisNotificationHelper.postTunnelOngoing(
-                    context,
-                    "SEPTIS VPN Connected",
-                    "${server.name} (${server.city}) • WireGuard handshake verified"
-                )
-                SeptisNotificationHelper.postVpnEvent(
-                    context,
-                    "Connection Secured",
-                    "Connected to ${server.name} (${server.endpoint})"
-                )
+                if (initialStatus == VpnStatus.CONNECTED) {
+                    SeptisNotificationHelper.postTunnelOngoing(
+                        context,
+                        "SEPTIS VPN Connected",
+                        "${server.name} (${server.city}) • WireGuard handshake verified • Internet Active"
+                    )
+                    SeptisNotificationHelper.postVpnEvent(
+                        context,
+                        "Connection Secured",
+                        "Connected to ${server.name} (${server.endpoint}) with verified internet traffic."
+                    )
+                } else {
+                    SeptisNotificationHelper.postTunnelOngoing(
+                        context,
+                        "SEPTIS VPN: No Internet",
+                        "${server.name} • Handshake verified but internet traffic blocked."
+                    )
+                    SeptisNotificationHelper.postSecurityAlert(
+                        context,
+                        "SEPTIS VPN Connected (No Internet)",
+                        "Handshake verified with ${server.name}, but upstream internet packets are dropped by the server."
+                    )
+                }
             }
-            logDiagnostic("INFO", "VPN", "Handshake verified & connected to ${server.name} (${server.endpoint})")
+            logDiagnostic(
+                if (initialStatus == VpnStatus.CONNECTED) "INFO" else "WARN",
+                "VPN",
+                "Status: $initialStatus (Handshake verified, inet=${probeResult.internetWorking}, dns=${probeResult.dnsWorking})"
+            )
             startStatsMonitor(tunnel)
         } catch (e: Exception) {
             if (candidateTunnel != null && activeTunnel == null) {
@@ -477,13 +578,98 @@ class SeptisVpnEngine(
         }
     }
 
+    suspend fun probeInternetAccess(): ConnectivityProbeResult = withContext(Dispatchers.IO) {
+        var dnsWorking = false
+        var dnsLatency = -1L
+        var internetWorking = false
+        var internetLatency = -1L
+        var errorDetail: String? = null
+
+        // 1. DNS Resolution Probe through the active tunnel
+        val dnsStart = System.currentTimeMillis()
+        val resolvedIp = runCatching {
+            val addrs = InetAddress.getAllByName("connectivitycheck.gstatic.com")
+            dnsLatency = (System.currentTimeMillis() - dnsStart).coerceAtLeast(1)
+            addrs.firstOrNull()
+        }.getOrElse { err1 ->
+            runCatching {
+                val addrs = InetAddress.getAllByName("one.one.one.one")
+                dnsLatency = (System.currentTimeMillis() - dnsStart).coerceAtLeast(1)
+                addrs.firstOrNull()
+            }.getOrElse { err2 ->
+                errorDetail = "DNS query failed: ${err1.message ?: err2.message}"
+                null
+            }
+        }
+        dnsWorking = resolvedIp != null
+
+        // 2. Direct Socket Probe to public DNS root/anycast servers on port 53 (TCP)
+        val probeTargets = listOf(
+            InetSocketAddress("1.1.1.1", 53),
+            InetSocketAddress("8.8.8.8", 53)
+        )
+        val netStart = System.currentTimeMillis()
+        for (target in probeTargets) {
+            val success = runCatching {
+                Socket().use { sock ->
+                    sock.soTimeout = 2500
+                    sock.connect(target, 2500)
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (success) {
+                internetWorking = true
+                internetLatency = (System.currentTimeMillis() - netStart).coerceAtLeast(1)
+                break
+            }
+        }
+
+        // 3. HTTP 204 Probe if DNS succeeded
+        if (!internetWorking && resolvedIp != null) {
+            val httpStart = System.currentTimeMillis()
+            val httpSuccess = runCatching {
+                val url = java.net.URL("http://connectivitycheck.gstatic.com/generate_204")
+                val conn = url.openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 3000
+                conn.readTimeout = 3000
+                conn.instanceFollowRedirects = false
+                val code = conn.responseCode
+                conn.disconnect()
+                code in 200..204
+            }.getOrDefault(false)
+
+            if (httpSuccess) {
+                internetWorking = true
+                internetLatency = (System.currentTimeMillis() - httpStart).coerceAtLeast(1)
+            }
+        }
+
+        if (!internetWorking && errorDetail == null) {
+            errorDetail = "No TCP response from upstream internet gateways. Server may lack IP forwarding (sysctl net.ipv4.ip_forward=1) or NAT masquerade."
+        }
+
+        ConnectivityProbeResult(
+            dnsWorking = dnsWorking,
+            dnsLatencyMs = dnsLatency,
+            internetWorking = internetWorking,
+            internetLatencyMs = internetLatency,
+            probeTarget = if (internetWorking) "1.1.1.1:53 / gstatic.com" else "None",
+            errorDetail = errorDetail
+        )
+    }
+
     private fun startStatsMonitor(tunnel: Tunnel) {
         monitorJob?.cancel()
         monitorJob = scope.launch {
             var prevRx = 0L
             var prevTx = 0L
+            var consecutiveNoInternetCount = 0
+            var tick = 0
+
             while (isActive) {
                 delay(1000L)
+                tick++
                 val currentTunnel = activeTunnel ?: break
                 val stateNow = runCatching { backend.getState(currentTunnel) }.getOrNull()
                 if (stateNow != Tunnel.State.UP) {
@@ -491,13 +677,19 @@ class SeptisVpnEngine(
                     break
                 }
                 val stats = runCatching { backend.getStatistics(tunnel) }.getOrNull()
+                var latestHandshakeMs = 0L
                 if (stats != null) {
                     var totalRx = 0L
                     var totalTx = 0L
                     stats.peers().forEach { peerKey ->
                         val peerStats = stats.peer(peerKey)
-                        totalRx += peerStats?.rxBytes ?: 0L
-                        totalTx += peerStats?.txBytes ?: 0L
+                        if (peerStats != null) {
+                            totalRx += peerStats.rxBytes()
+                            totalTx += peerStats.txBytes()
+                            if (peerStats.latestHandshakeEpochMillis() > latestHandshakeMs) {
+                                latestHandshakeMs = peerStats.latestHandshakeEpochMillis()
+                            }
+                        }
                     }
                     val rxDelta = (totalRx - prevRx).coerceAtLeast(0L)
                     val txDelta = (totalTx - prevTx).coerceAtLeast(0L)
@@ -513,6 +705,54 @@ class SeptisVpnEngine(
                             rxBytesPerSec = rxDelta,
                             txBytesPerSec = txDelta
                         )
+                    }
+                }
+
+                // Periodic internet reachability check every 10 seconds
+                if (tick % 10 == 0) {
+                    val currentStatus = _state.value.status
+                    if (currentStatus == VpnStatus.CONNECTED || currentStatus == VpnStatus.NO_INTERNET) {
+                        val probe = probeInternetAccess()
+                        if (probe.internetWorking && probe.dnsWorking) {
+                            consecutiveNoInternetCount = 0
+                            if (currentStatus == VpnStatus.NO_INTERNET) {
+                                _state.update {
+                                    it.copy(
+                                        status = VpnStatus.CONNECTED,
+                                        errorMessage = null
+                                    )
+                                }
+                                val srvName = _state.value.activeServerName
+                                SeptisNotificationHelper.postTunnelOngoing(
+                                    context,
+                                    "SEPTIS VPN Connected",
+                                    "$srvName • WireGuard handshake verified • Internet Active"
+                                )
+                                logDiagnostic("INFO", "VPN", "Internet traffic restored through tunnel.")
+                                SeptisTileService.requestTileRefresh(context)
+                            }
+                        } else {
+                            consecutiveNoInternetCount++
+                            if (consecutiveNoInternetCount >= 2 && currentStatus == VpnStatus.CONNECTED) {
+                                val err = "No Internet: Server is dropping outbound traffic. " +
+                                    (if (!probe.dnsWorking) "DNS resolution failed. " else "") +
+                                    (probe.errorDetail ?: "Verify server NAT and IP forwarding.")
+                                _state.update {
+                                    it.copy(
+                                        status = VpnStatus.NO_INTERNET,
+                                        errorMessage = err
+                                    )
+                                }
+                                val srvName = _state.value.activeServerName
+                                SeptisNotificationHelper.postTunnelOngoing(
+                                    context,
+                                    "SEPTIS VPN: No Internet",
+                                    "$srvName • Tunnel connected but internet traffic blocked."
+                                )
+                                logDiagnostic("WARN", "VPN", "Internet traffic lost through tunnel: $err")
+                                SeptisTileService.requestTileRefresh(context)
+                            }
+                        }
                     }
                 }
             }
@@ -599,6 +839,68 @@ class SeptisVpnEngine(
             "IPv6 interface active without VPN tunnel. Enable Always-on VPN in Android Settings for strict leak prevention."
         } else null
 
+        // WireGuard stats inspection
+        var latestHandshakeMs = 0L
+        var totalRx = _state.value.rxBytes
+        var totalTx = _state.value.txBytes
+        val currentTunnel = activeTunnel
+        if (currentTunnel != null) {
+            val stats = runCatching { backend.getStatistics(currentTunnel) }.getOrNull()
+            if (stats != null) {
+                var rxSum = 0L
+                var txSum = 0L
+                stats.peers().forEach { peerKey ->
+                    val p = stats.peer(peerKey)
+                    if (p != null) {
+                        rxSum += p.rxBytes()
+                        txSum += p.txBytes()
+                        if (p.latestHandshakeEpochMillis() > latestHandshakeMs) {
+                            latestHandshakeMs = p.latestHandshakeEpochMillis()
+                        }
+                    }
+                }
+                totalRx = rxSum
+                totalTx = txSum
+            }
+        }
+
+        val handshakeAgoSec = if (latestHandshakeMs > 0L) {
+            ((System.currentTimeMillis() - latestHandshakeMs) / 1000L).coerceAtLeast(0L)
+        } else -1L
+
+        // Endpoint reachability
+        val endpoint = _state.value.activeEndpoint
+        val endpLat = if (endpoint.isNotBlank() && endpoint != "--") {
+            probeServerLatency(endpoint)
+        } else -1
+        val endpointReachable = endpLat > 0
+
+        // Live Internet and DNS probe through tunnel
+        val probe = probeInternetAccess()
+
+        // Routing and firewall assessment
+        val routingStatus = when {
+            !isVpnActive && currentTunnel == null -> "VPN interface inactive (Direct physical network)"
+            latestHandshakeMs == 0L && currentTunnel != null -> "Handshake pending/failed: Server endpoint not replying to UDP"
+            !probe.internetWorking -> "Server Firewall/NAT Issue: Handshake verified, but server is dropping internet packets. Missing sysctl net.ipv4.ip_forward=1 or iptables MASQUERADE on server."
+            !probe.dnsWorking -> "DNS Issue: TCP internet reachable but DNS queries failing through tunnel"
+            else -> "Healthy: WireGuard tunnel, cryptographic handshake, and outbound internet routing verified"
+        }
+
+        val summary = buildString {
+            appendLine("Status: ${_state.value.status.name}")
+            if (latestHandshakeMs > 0L) {
+                appendLine("Latest Handshake: ${handshakeAgoSec}s ago")
+            } else {
+                appendLine("Latest Handshake: None")
+            }
+            appendLine("Traffic: RX ${formatBytes(totalRx)} / TX ${formatBytes(totalTx)}")
+            appendLine("Endpoint Reachability: ${if (endpointReachable) "${endpLat}ms" else "Unreachable / Filtered"}")
+            appendLine("DNS Resolution: ${if (probe.dnsWorking) "Passed (${probe.dnsLatencyMs}ms)" else "Failed"}")
+            appendLine("Internet Connectivity: ${if (probe.internetWorking) "Verified (${probe.internetLatencyMs}ms)" else "Failed"}")
+            appendLine("Routing & Firewall: $routingStatus")
+        }
+
         val report = VpnDiagnosticReport(
             vpnPermissionGranted = permGranted,
             systemVpnTransportActive = isVpnActive,
@@ -606,11 +908,33 @@ class SeptisVpnEngine(
             dnsServersDetected = dnsServers,
             hasIpv4Route = hasV4,
             hasIpv6Route = hasV6,
-            ipv6LeakWarning = v6Warning
+            ipv6LeakWarning = v6Warning,
+            latestHandshakeEpochMillis = latestHandshakeMs,
+            latestHandshakeAgoSec = handshakeAgoSec,
+            rxBytes = totalRx,
+            txBytes = totalTx,
+            endpointReachable = endpointReachable,
+            endpointLatencyMs = endpLat,
+            dnsResolutionWorking = probe.dnsWorking,
+            dnsResolutionLatencyMs = probe.dnsLatencyMs,
+            internetConnectivityWorking = probe.internetWorking,
+            internetProbeLatencyMs = probe.internetLatencyMs,
+            routingFirewallStatus = routingStatus,
+            diagnosticSummary = summary
         )
         _state.update { it.copy(lastReport = report) }
-        logDiagnostic("INFO", "Diagnostics", "Transport=$transport, VPN=$isVpnActive, DNS=${dnsServers.size}")
+        logDiagnostic("INFO", "Diagnostics", "Report: status=${_state.value.status}, inet=${probe.internetWorking}, handshakeAgo=${handshakeAgoSec}s")
         report
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return "%.1f KB".format(java.util.Locale.US, kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return "%.1f MB".format(java.util.Locale.US, mb)
+        val gb = mb / 1024.0
+        return "%.2f GB".format(java.util.Locale.US, gb)
     }
 
     private fun registerNetworkCallback() {

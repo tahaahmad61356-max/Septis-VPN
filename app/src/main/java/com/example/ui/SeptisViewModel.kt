@@ -386,7 +386,14 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
         _experience.value = AppExperience.MUSIC_HOME
     }
 
+    private val externalActionActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun setExternalActionActive(active: Boolean) {
+        externalActionActive.set(active)
+    }
+
     fun onAppBackgrounded() {
+        if (externalActionActive.get()) return
         vaultManager.purgeTempDecryptedFiles()
         if (settings.value.lockOnBackground) {
             securityController.lockAllProtectedLayers()
@@ -498,9 +505,10 @@ class SeptisViewModel(application: Application) : AndroidViewModel(application) 
     fun runSpeedTest() {
         viewModelScope.launch {
             val vpn = vpnState.value
+            val isTunnelActive = vpn.status == com.example.vpn.VpnStatus.CONNECTED || vpn.status == com.example.vpn.VpnStatus.NO_INTERNET
             speedTestEngine.runSpeedTest(
-                isVpnActive = vpn.status == com.example.vpn.VpnStatus.CONNECTED,
-                serverLabel = if (vpn.status == com.example.vpn.VpnStatus.CONNECTED) vpn.activeServerName else "Direct Network"
+                isVpnActive = isTunnelActive,
+                serverLabel = if (isTunnelActive) vpn.activeServerName else "Direct Network"
             )
         }
     }

@@ -53,11 +53,14 @@ class SeptisTileService : TileService() {
 
         when (current.status) {
             VpnStatus.CONNECTED,
+            VpnStatus.NO_INTERNET,
             VpnStatus.CONNECTING,
             VpnStatus.RECONNECTING -> {
                 scope.launch { engine.disconnect(userInitiated = true) }
             }
             VpnStatus.DISCONNECTED,
+            VpnStatus.SERVER_UNREACHABLE,
+            VpnStatus.AUTH_FAILED,
             VpnStatus.ERROR -> {
                 val prepIntent = engine.prepareVpnIntent()
                 if (prepIntent != null) {
@@ -100,6 +103,27 @@ class SeptisTileService : TileService() {
                     tile.subtitle = "${state.activeServerName} • ON"
                 }
                 tile.contentDescription = "SEPTIS VPN connected to ${state.activeServerName}"
+            }
+            VpnStatus.NO_INTERNET -> {
+                tile.state = Tile.STATE_ACTIVE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = "No Internet"
+                }
+                tile.contentDescription = "SEPTIS VPN connected but no internet"
+            }
+            VpnStatus.SERVER_UNREACHABLE -> {
+                tile.state = Tile.STATE_INACTIVE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = "Server Unreachable"
+                }
+                tile.contentDescription = "SEPTIS VPN server unreachable"
+            }
+            VpnStatus.AUTH_FAILED -> {
+                tile.state = Tile.STATE_INACTIVE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = "Auth Failed"
+                }
+                tile.contentDescription = "SEPTIS VPN authentication failed"
             }
             VpnStatus.CONNECTING -> {
                 tile.state = Tile.STATE_INACTIVE

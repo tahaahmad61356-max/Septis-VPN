@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,8 +39,12 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -152,28 +157,34 @@ fun VpnDashboardScreen(
     val sheruSeq = when (vpnState.status) {
         VpnStatus.CONNECTED -> SheruSequence.VPN_CONNECTED
         VpnStatus.CONNECTING, VpnStatus.RECONNECTING, VpnStatus.DISCONNECTING -> SheruSequence.VPN_CONNECTING
-        VpnStatus.ERROR -> SheruSequence.ERROR_ALERT
+        VpnStatus.NO_INTERNET -> SheruSequence.ERROR_ALERT
+        VpnStatus.SERVER_UNREACHABLE, VpnStatus.AUTH_FAILED, VpnStatus.ERROR -> SheruSequence.ERROR_ALERT
         VpnStatus.DISCONNECTED -> SheruSequence.IDLE_BLINK
     }
 
     val statusBannerText = when (vpnState.status) {
-        VpnStatus.CONNECTED -> "CONNECTION SECURED"
-        VpnStatus.CONNECTING -> "SECURING CONNECTION"
-        VpnStatus.RECONNECTING -> "RECONNECTING TUNNEL"
-        VpnStatus.DISCONNECTING -> "CLOSING TUNNEL"
+        VpnStatus.CONNECTED -> "CONNECTED — HANDSHAKE VERIFIED"
+        VpnStatus.CONNECTING -> "CONNECTING TO WIREGUARD..."
+        VpnStatus.NO_INTERNET -> "NO INTERNET — TRAFFIC BLOCKED"
+        VpnStatus.SERVER_UNREACHABLE -> "SERVER UNREACHABLE"
+        VpnStatus.AUTH_FAILED -> "AUTHENTICATION FAILED"
+        VpnStatus.RECONNECTING -> "RECONNECTING TUNNEL..."
+        VpnStatus.DISCONNECTING -> "CLOSING TUNNEL..."
         VpnStatus.ERROR -> vpnState.errorMessage ?: "CONNECTION ERROR"
-        VpnStatus.DISCONNECTED -> "TAP POWER TO CONNECT"
+        VpnStatus.DISCONNECTED -> "DISCONNECTED"
     }
 
     val statusColor = when (vpnState.status) {
         VpnStatus.CONNECTED -> VpnGlow
         VpnStatus.CONNECTING, VpnStatus.RECONNECTING -> VpnSecondary
+        VpnStatus.NO_INTERNET -> AmberWarning
+        VpnStatus.SERVER_UNREACHABLE, VpnStatus.AUTH_FAILED, VpnStatus.ERROR -> CrimsonAlert
         VpnStatus.DISCONNECTING -> RoyalGold
-        VpnStatus.ERROR -> CrimsonAlert
         VpnStatus.DISCONNECTED -> VpnPrimary
     }
 
     val isActiveOrBusy = vpnState.status == VpnStatus.CONNECTED ||
+        vpnState.status == VpnStatus.NO_INTERNET ||
         vpnState.status == VpnStatus.CONNECTING ||
         vpnState.status == VpnStatus.RECONNECTING
 
@@ -342,9 +353,13 @@ fun VpnDashboardScreen(
                                 Text(
                                     text = when (vpnState.status) {
                                         VpnStatus.CONNECTED -> "Tap to Disconnect"
+                                        VpnStatus.NO_INTERNET -> "No Internet • Tap to Disconnect"
                                         VpnStatus.CONNECTING, VpnStatus.RECONNECTING -> "Connecting..."
                                         VpnStatus.DISCONNECTING -> "Disconnecting..."
-                                        else -> "Tap to Connect"
+                                        VpnStatus.SERVER_UNREACHABLE -> "Server Unreachable • Retry"
+                                        VpnStatus.AUTH_FAILED -> "Auth Failed • Retry"
+                                        VpnStatus.ERROR -> "Error • Tap to Retry"
+                                        VpnStatus.DISCONNECTED -> "Tap to Connect"
                                     },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = statusColor
@@ -359,7 +374,7 @@ fun VpnDashboardScreen(
                             color = statusColor
                         )
                         Text(
-                            text = if (vpnState.status == VpnStatus.CONNECTED) {
+                            text = if (vpnState.status == VpnStatus.CONNECTED || vpnState.status == VpnStatus.NO_INTERNET) {
                                 "${vpnState.activeServerName} • ${vpnState.activeEndpoint}"
                             } else {
                                 "${servers.count { it.isEnabled }} configured WireGuard node(s)"
@@ -367,6 +382,107 @@ fun VpnDashboardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.72f)
                         )
+
+                        if (vpnState.status == VpnStatus.NO_INTERNET) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = AmberWarning.copy(alpha = 0.16f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.border(1.dp, AmberWarning.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = AmberWarning)
+                                        Text(
+                                            "Connected — No Internet Detected",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = AmberWarning
+                                        )
+                                    }
+                                    Text(
+                                        text = vpnState.errorMessage ?: "Handshake verified with server (${vpnState.activeEndpoint}), but outbound internet traffic is blocked.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Common server causes: missing IP forwarding (`sysctl -w net.ipv4.ip_forward=1`) or missing NAT masquerade (`iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE`).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.8f)
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onRunDiagnostics()
+                                                showDiagnosticsDialog = true
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Diagnostics", color = AmberWarning)
+                                        }
+                                        Button(
+                                            onClick = onDisconnect,
+                                            colors = ButtonDefaults.buttonColors(containerColor = AmberWarning.copy(alpha = 0.35f))
+                                        ) {
+                                            Text("Disconnect", color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (vpnState.status == VpnStatus.SERVER_UNREACHABLE || vpnState.status == VpnStatus.AUTH_FAILED) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = CrimsonAlert.copy(alpha = 0.16f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.border(1.dp, CrimsonAlert.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = CrimsonAlert)
+                                        Text(
+                                            if (vpnState.status == VpnStatus.AUTH_FAILED) "Authentication Failed" else "Server Unreachable",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = CrimsonAlert
+                                        )
+                                    }
+                                    Text(
+                                        text = vpnState.errorMessage ?: "Could not establish WireGuard handshake with peer.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { triggerConnect() },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Retry", color = CrimsonAlert)
+                                        }
+                                        TextButton(onClick = onOpenSettings) {
+                                            Text("Check Config", color = VpnGlow)
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         if (servers.none { it.isEnabled }) {
                             Spacer(modifier = Modifier.height(10.dp))
@@ -752,26 +868,97 @@ fun VpnDashboardScreen(
         val rep = vpnState.lastReport
         AlertDialog(
             onDismissRequest = { showDiagnosticsDialog = false },
-            title = { Text("VPN & Leak Diagnostics") },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = VpnGlow)
+                    Text("WireGuard & Internet Diagnostics")
+                }
+            },
             text = {
                 if (rep == null) {
-                    Text("Running network and DNS verification...")
+                    Text("Running active network, handshake, and DNS verification...")
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("VpnService Permission: ${if (rep.vpnPermissionGranted) "Granted" else "Not Granted"}")
-                        Text("OS VPN Transport Active: ${if (rep.systemVpnTransportActive) "Yes" else "No"}")
-                        Text("Active Interface: ${rep.activeTransportLabel}")
-                        Text("IPv4 Route Present: ${if (rep.hasIpv4Route) "Yes" else "No"}")
-                        Text("IPv6 Route Present: ${if (rep.hasIpv6Route) "Yes" else "No"}")
-                        Text("Detected DNS Servers: ${rep.dnsServersDetected.ifEmpty { listOf("None") }.joinToString(", ")}")
-                        if (rep.ipv6LeakWarning != null) {
-                            Text(rep.ipv6LeakWarning, color = AmberWarning, style = MaterialTheme.typography.bodyMedium)
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = when (vpnState.status) {
+                                        VpnStatus.CONNECTED -> VpnGlow.copy(alpha = 0.15f)
+                                        VpnStatus.NO_INTERNET -> AmberWarning.copy(alpha = 0.18f)
+                                        else -> CrimsonAlert.copy(alpha = 0.15f)
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (rep.internetConnectivityWorking) Icons.Default.CheckCircle else Icons.Default.Cancel,
+                                        contentDescription = null,
+                                        tint = if (rep.internetConnectivityWorking) VpnGlow else AmberWarning
+                                    )
+                                    Column {
+                                        Text(
+                                            "Status: ${vpnState.status.name}",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                        Text(
+                                            if (rep.internetConnectivityWorking) "Internet traffic verified through tunnel"
+                                            else "Handshake verified but outbound internet is blocked",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Text("WireGuard Peer Status", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = VpnSecondary)
+                            Text("Latest Handshake: ${if (rep.latestHandshakeAgoSec >= 0) "${rep.latestHandshakeAgoSec}s ago" else "No handshake response"}")
+                            Text("Data Transferred: RX ${formatBytes(rep.rxBytes)} • TX ${formatBytes(rep.txBytes)}")
+                            Text("Endpoint Reachability: ${if (rep.endpointReachable) "Reachable (${rep.endpointLatencyMs}ms)" else "Unreachable / Port Filtered"}")
+                        }
+
+                        item {
+                            Text("Connectivity & DNS Probes", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = VpnSecondary)
+                            Text("DNS Resolution: ${if (rep.dnsResolutionWorking) "Passed (${rep.dnsResolutionLatencyMs}ms)" else "Failed"}")
+                            Text("Internet Reachability (1.1.1.1): ${if (rep.internetConnectivityWorking) "Passed (${rep.internetProbeLatencyMs}ms)" else "Failed (TCP port 53 timeout)"}")
+                            Text("Active DNS Servers: ${rep.dnsServersDetected.ifEmpty { listOf("Fallback Cloudflare/Google") }.joinToString(", ")}")
+                        }
+
+                        item {
+                            Text("Routing & Leak Protection", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = VpnSecondary)
+                            Text("VpnService Permission: ${if (rep.vpnPermissionGranted) "Granted" else "Missing"}")
+                            Text("OS VPN Active: ${if (rep.systemVpnTransportActive) "Yes" else "No"}")
+                            Text("Physical Transport: ${rep.activeTransportLabel}")
+                            Text("IPv4 Default Route: ${if (rep.hasIpv4Route) "Active (0.0.0.0/0)" else "Inactive"}")
+                            Text("IPv6 Leak Protection: ${if (rep.hasIpv6Route) "Active" else "Standard"}")
+                            if (rep.ipv6LeakWarning != null) {
+                                Text(rep.ipv6LeakWarning, color = AmberWarning, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+
+                        item {
+                            Text("Server Routing & Firewall Advice", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = RoyalGold)
+                            Text(
+                                rep.routingFirewallStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.9f)
+                            )
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showDiagnosticsDialog = false }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(onClick = { onRunDiagnostics() }) { Text("Re-Test Now", color = VpnGlow) }
             }
         )
     }

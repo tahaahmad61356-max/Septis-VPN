@@ -130,6 +130,7 @@ fun SettingsAndGesturesScreen(
     ) -> Unit,
     onSaveFaceTemplate: (String) -> Unit,
     onUpdatePin: (String) -> Unit,
+    onSetExternalAction: (Boolean) -> Unit,
     onBackToDashboard: () -> Unit
 ) {
     val context = LocalContext.current
@@ -687,14 +688,20 @@ fun SettingsAndGesturesScreen(
         val confFileLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument()
         ) { uri ->
+            onSetExternalAction(false)
             if (uri != null) {
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
                 }.onSuccess { text ->
-                    confDraft = text
-                    editorError = null
+                    if (text.contains("[Interface]") || text.contains("[Peer]")) {
+                        confDraft = text
+                        editorError = null
+                        Toast.makeText(context, "WireGuard .conf imported successfully", Toast.LENGTH_SHORT).show()
+                    } else {
+                        editorError = "Invalid WireGuard configuration format"
+                    }
                 }.onFailure {
-                    editorError = "Unable to read .conf file"
+                    editorError = "Unable to read .conf file: ${it.message}"
                 }
             }
         }
@@ -712,7 +719,10 @@ fun SettingsAndGesturesScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedButton(
-                        onClick = { confFileLauncher.launch(arrayOf("*/*")) },
+                        onClick = {
+                            onSetExternalAction(true)
+                            confFileLauncher.launch(arrayOf("*/*", "text/plain", "application/octet-stream"))
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.FileOpen, contentDescription = null)

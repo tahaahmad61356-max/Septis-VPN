@@ -131,6 +131,39 @@ class SeptisSecurityTest {
     }
 
     @Test
+    fun `wireguard config missing dns automatically gets fallback dns and full internet default route`() {
+        val (priv, _) = WireGuardConfigHelper.generateKeyPair()
+        val (_, peerPub) = WireGuardConfigHelper.generateKeyPair()
+        // Config with NO DNS line and only local subnet AllowedIPs
+        val confNoDns = """
+            [Interface]
+            PrivateKey = $priv
+            Address = 10.8.0.5/32
+
+            [Peer]
+            PublicKey = $peerPub
+            Endpoint = 198.51.100.1:51820
+            AllowedIPs = 10.8.0.0/24
+        """.trimIndent()
+
+        val settings = SeptisSettings(
+            useCustomDns = false,
+            ipv4Enabled = true,
+            ipv6LeakProtection = true
+        )
+        val applied = WireGuardConfigHelper.applySettingsOverrides(confNoDns, settings)
+
+        // Fallback DNS must be injected so Android doesn't route traffic into a blackhole without DNS
+        assertTrue(applied.`interface`.dnsServers.isNotEmpty())
+        assertTrue(applied.`interface`.dnsServers.any { it.hostAddress == "1.1.1.1" || it.hostAddress == "8.8.8.8" })
+
+        // 0.0.0.0/0 must be present in AllowedIPs for full internet routing
+        val allowedIps = applied.peers.first().allowedIps
+        assertTrue(allowedIps.any { it.address.hostAddress == "0.0.0.0" && it.mask == 0 })
+        assertTrue(applied.peers.first().persistentKeepalive.orElse(0) >= 25)
+    }
+
+    @Test
     fun `face profile descriptor encodes decodes matches owner and rejects mismatch or frozen frames`() {
         val owner = listOf(0.02f, 0.62f, 0.78f, 0.45f, 0.84f, 0.85f, 1.18f, 1.19f, 0.44f, 0.82f)
         val encoded = FaceProfileManager.encodeDescriptor(owner)

@@ -77,14 +77,16 @@ object WireGuardConfigHelper {
         appendLine("[Interface]")
         appendLine("PrivateKey = ${privateKey.trim()}")
         appendLine("Address = ${address.trim()}")
-        if (dns.isNotBlank()) appendLine("DNS = ${dns.trim()}")
+        val resolvedDns = dns.trim().ifBlank { "1.1.1.1, 1.0.0.1" }
+        appendLine("DNS = $resolvedDns")
         if (mtu in 1200..1500) appendLine("MTU = $mtu")
         appendLine()
         appendLine("[Peer]")
         appendLine("PublicKey = ${peerPublicKey.trim()}")
         appendLine("Endpoint = ${endpoint.trim()}")
-        appendLine("AllowedIPs = ${allowedIps.trim()}")
-        if (persistentKeepalive > 0) appendLine("PersistentKeepalive = $persistentKeepalive")
+        appendLine("AllowedIPs = ${allowedIps.trim().ifBlank { "0.0.0.0/0, ::/0" }}")
+        val keepalive = if (persistentKeepalive > 0) persistentKeepalive else 25
+        appendLine("PersistentKeepalive = $keepalive")
     }
 
     fun applySettingsOverrides(baseConfigText: String, settings: SeptisSettings): Config {
@@ -95,15 +97,26 @@ object WireGuardConfigHelper {
             .setKeyPair(baseIface.keyPair)
             .addAddresses(baseIface.addresses)
 
-        // DNS handling
+        // DNS handling: ensure reliable DNS servers are ALWAYS present
+        val dnsToApply = mutableListOf<InetAddress>()
         if (settings.useCustomDns && settings.customDns.isNotBlank()) {
-            settings.customDns.split(",", " ").mapNotNull { token ->
+            val custom = settings.customDns.split(",", " ", ";").mapNotNull { token ->
                 val clean = token.trim()
                 if (clean.isEmpty()) null else runCatching { InetAddress.getByName(clean) }.getOrNull()
-            }.forEach { ifaceBuilder.addDnsServer(it) }
-        } else {
-            ifaceBuilder.addDnsServers(baseIface.dnsServers)
+            }
+            dnsToApply.addAll(custom)
         }
+        if (dnsToApply.isEmpty() && baseIface.dnsServers.isNotEmpty()) {
+            dnsToApply.addAll(baseIface.dnsServers)
+        }
+        // Critical fix: If no DNS servers are configured, inject reliable fallback DNS!
+        // Leaving Android VpnService interface with 0 DNS servers causes instant "Connected but No Internet"
+        if (dnsToApply.isEmpty()) {
+            listOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4").forEach { fallbackIp ->
+                runCatching { InetAddress.getByName(fallbackIp) }.getOrNull()?.let { dnsToApply.add(it) }
+            }
+        }
+        dnsToApply.forEach { ifaceBuilder.addDnsServer(it) }
 
         // MTU override
         ifaceBuilder.setMtu(settings.vpnMtu.coerceIn(1200, 1500))
@@ -130,15 +143,31 @@ object WireGuardConfigHelper {
                 .setPublicKey(peer.publicKey)
             peer.preSharedKey.ifPresent { peerBuilder.setPreSharedKey(it) }
             peer.endpoint.ifPresent { peerBuilder.setEndpoint(it) }
-            peerBuilder.setPersistentKeepalive(
-                settings.persistentKeepalive.takeIf { it > 0 }
-                    ?: peer.persistentKeepalive.orElse(25)
-            )
+            
+            // PersistentKeepalive: crucial for NAT traversal and maintaining stateful firewall routes
+            val keepalive = when {
+                settings.persistentKeepalive > 0 -> settings.persistentKeepalive
+                peer.persistentKeepalive.orElse(0) > 0 -> peer.persistentKeepalive.get()
+                else -> 25
+            }
+            peerBuilder.setPersistentKeepalive(keepalive)
 
-            val filteredAllowed = peer.allowedIps.filter { net ->
+            // AllowedIPs routing: ensure full internet (0.0.0.0/0) is routed through tunnel when IPv4 is enabled
+            val baseAllowed = peer.allowedIps.toMutableList()
+            val hasV4Default = baseAllowed.any { it.address.hostAddress == "0.0.0.0" && it.mask == 0 }
+            if (settings.ipv4Enabled && !hasV4Default) {
+                runCatching { baseAllowed.add(InetNetwork.parse("0.0.0.0/0")) }
+            }
+            val hasV6Default = baseAllowed.any {
+                (it.address.hostAddress == "::" || it.address.hostAddress == "0:0:0:0:0:0:0:0") && it.mask == 0
+            }
+            if (settings.ipv6LeakProtection && !hasV6Default) {
+                runCatching { baseAllowed.add(InetNetwork.parse("::/0")) }
+            }
+
+            val filteredAllowed = baseAllowed.filter { net ->
                 val isV6 = net.address.hostAddress?.contains(":") == true
                 if (!settings.ipv4Enabled && !isV6) false
-                else if (settings.ipv6LeakProtection && isV6) true
                 else true
             }
             if (filteredAllowed.isNotEmpty()) {
