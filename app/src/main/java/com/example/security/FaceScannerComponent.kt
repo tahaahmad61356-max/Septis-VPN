@@ -123,21 +123,31 @@ fun FaceScannerComponent(
         }
     }
 
-    var scanProgress by remember(mode) { mutableFloatStateOf(0f) }
-    var statusMessage by remember(mode) {
+    val enrolledFeatures = remember(encryptedFaceTemplate) {
+        FaceProfileManager.decryptDescriptor(encryptedFaceTemplate)
+    }
+
+    val effectiveMode = if (mode == FaceScanMode.VERIFY && enrolledFeatures == null) {
+        FaceScanMode.ENROLL
+    } else {
+        mode
+    }
+
+    var resetCounter by remember { mutableStateOf(0) }
+
+    var scanProgress by remember(effectiveMode, resetCounter) { mutableFloatStateOf(0f) }
+    var statusMessage by remember(effectiveMode, resetCounter) {
         mutableStateOf(
-            if (mode == FaceScanMode.ENROLL) {
-                "Center your face inside the circular frame to enroll"
-            } else if (encryptedFaceTemplate.isBlank()) {
-                "No enrolled face template found on this device"
+            if (effectiveMode == FaceScanMode.ENROLL) {
+                if (encryptedFaceTemplate.isBlank()) "No face profile found. Center your face to enroll"
+                else "Center your face inside the circular frame to re-enroll"
             } else {
                 "Position your face inside the frame"
             }
         )
     }
-    var verifiedSuccess by remember(mode) { mutableStateOf(false) }
-    var errorState by remember(mode) { mutableStateOf<String?>(null) }
-    var resetCounter by remember { mutableStateOf(0) }
+    var verifiedSuccess by remember(effectiveMode, resetCounter) { mutableStateOf(false) }
+    var errorState by remember(effectiveMode, resetCounter) { mutableStateOf<String?>(null) }
 
     val animatedProgress by animateFloatAsState(
         targetValue = if (verifiedSuccess) 1f else scanProgress,
@@ -156,12 +166,8 @@ fun FaceScannerComponent(
         label = "scanLineY"
     )
 
-    val enrolledFeatures = remember(encryptedFaceTemplate) {
-        FaceProfileManager.decryptDescriptor(encryptedFaceTemplate)
-    }
-
-    LaunchedEffect(verifiedSuccess, mode) {
-        if (verifiedSuccess && mode == FaceScanMode.VERIFY) {
+    LaunchedEffect(verifiedSuccess, effectiveMode) {
+        if (verifiedSuccess && effectiveMode == FaceScanMode.VERIFY) {
             delay(700L)
             onSuccessCb()
         }
@@ -213,39 +219,8 @@ fun FaceScannerComponent(
             return@Column
         }
 
-        if (currentMode == FaceScanMode.VERIFY && enrolledFeatures == null) {
-            Box(
-                modifier = Modifier
-                    .size(216.dp)
-                    .clip(CircleShape)
-                    .background(ObsidianBlack.copy(alpha = 0.85f))
-                    .border(2.5.dp, accentColor.copy(alpha = 0.6f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ErrorOutline,
-                        contentDescription = "Face profile not enrolled",
-                        tint = accentColor,
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Face profile not enrolled yet. Verify Owner PIN below to enroll with front camera.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-            return@Column
-        }
-
-        val collectedSamples = remember(mode, resetCounter) { mutableListOf<List<Float>>() }
-        var cameraError by remember(mode, resetCounter) { mutableStateOf<String?>(null) }
+        val collectedSamples = remember(effectiveMode, resetCounter) { mutableListOf<List<Float>>() }
+        var cameraError by remember(effectiveMode, resetCounter) { mutableStateOf<String?>(null) }
 
         val cameraExecutor: ExecutorService = remember { Executors.newSingleThreadExecutor() }
         val faceDetector: FaceDetector = remember {
@@ -267,7 +242,7 @@ fun FaceScannerComponent(
 
         var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
-        DisposableEffect(lifecycleOwner, hasCameraPermission, mode, resetCounter) {
+        DisposableEffect(lifecycleOwner, hasCameraPermission, effectiveMode, resetCounter) {
             var disposed = false
             val providerFuture = ProcessCameraProvider.getInstance(context)
             val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -358,13 +333,13 @@ fun FaceScannerComponent(
                                             return@addOnSuccessListener
                                         }
 
-                                        if (currentMode == FaceScanMode.ENROLL) {
+                                        if (effectiveMode == FaceScanMode.ENROLL) {
                                             finished = true
                                             val averaged = FaceProfileManager.averageDescriptors(samplesSnapshot)
                                             val encrypted = FaceProfileManager.encryptDescriptor(averaged)
                                             scanProgress = 1f
                                             verifiedSuccess = true
-                                            statusMessage = "Face profile encrypted & enrolled"
+                                            statusMessage = "Face Profile Successfully Enrolled"
                                             onEnrollCb(encrypted)
                                         } else {
                                             val stored = FaceProfileManager.decryptDescriptor(currentTemplate)
