@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">SEPTIS VPN</string>
+    <string name="tile_label">SEPTIS VPN</string>
+    <string name="vpn_service_description">SEPTIS VPN encrypted WireGuard tunnel</string>
+    <string name="launcher_label_music">SEPTIS Music</string>
+    <string name="launcher_label_blue">SEPTIS Audio</string>
+    <string name="launcher_label_royal">SEPTIS Player</string>
+</resources>

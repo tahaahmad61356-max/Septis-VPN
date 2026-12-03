@@ -1,0 +1,6 @@
+{
+  "name": "SEPTIS VPN",
+  "description": "SEPTIS VPN: Premium local music player, encrypted private photo/video vault, WireGuard VPN engine with Quick Settings tile, and animated SHERU mascot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
